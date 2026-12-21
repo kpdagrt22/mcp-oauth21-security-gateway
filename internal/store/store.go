@@ -1,0 +1,124 @@
+// Package store defines persistence contracts and domain records shared by the
+// OAuth, audit, and server layers.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	// ErrNotFound indicates the requested record does not exist.
+	ErrNotFound = errors.New("store: not found")
+	// ErrAlreadyExists indicates a uniqueness constraint was violated.
+	ErrAlreadyExists = errors.New("store: already exists")
+	// ErrAuthCodeReplayed indicates an authorization code was already consumed.
+	ErrAuthCodeReplayed = errors.New("store: authorization code replayed")
+	// ErrAuthCodeExpired indicates an authorization code is past its expiry.
+	ErrAuthCodeExpired = errors.New("store: authorization code expired")
+	// ErrRefreshTokenReuse indicates a rotated or revoked refresh token was presented.
+	ErrRefreshTokenReuse = errors.New("store: refresh token reused")
+	// ErrRefreshTokenExpired indicates a refresh token is past its expiry.
+	ErrRefreshTokenExpired = errors.New("store: refresh token expired")
+)
+
+// OAuthStore contains the persistence operations required by the OAuth service.
+type OAuthStore interface {
+	CreateClient(ctx context.Context, client Client) error
+	GetClient(ctx context.Context, clientID string) (Client, error)
+
+	CreateAuthCode(ctx context.Context, code AuthCode) error
+	GetAuthCode(ctx context.Context, codeHash []byte) (AuthCode, error)
+	ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID string, now time.Time) (AuthCode, error)
+
+	CreateRefreshToken(ctx context.Context, token RefreshToken) error
+	GetRefreshToken(ctx context.Context, tokenHash []byte) (RefreshToken, error)
+	RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, expiresAt, now time.Time) (RefreshToken, error)
+	RevokeTokenFamily(ctx context.Context, familyID string, now time.Time) error
+	IsTokenFamilyActive(ctx context.Context, familyID string, now time.Time) (bool, error)
+}
+
+// AuditStore stores append-only encrypted audit records.
+type AuditStore interface {
+	AppendAuditEvent(ctx context.Context, event AuditEvent) error
+	GetAuditEvent(ctx context.Context, eventID string) (AuditEvent, error)
+}
+
+// Store is the complete persistence contract used by the gateway.
+type Store interface {
+	OAuthStore
+	AuditStore
+	Ping(ctx context.Context) error
+	Close()
+}
+
+// Client is a registered public OAuth client bound to one policy agent.
+type Client struct {
+	ID               string
+	Name             string
+	AgentID          string
+	RedirectURIs     []string
+	AllowedAudiences []string
+	AllowedScopes    []string
+	Enabled          bool
+	CreatedAt        time.Time
+}
+
+// AuthCode is the server-side record for a single-use authorization code.
+// Only the SHA-256 hash of the raw code is persisted.
+type AuthCode struct {
+	CodeHash            []byte
+	ClientID            string
+	AgentID             string
+	RedirectURI         string
+	Audience            string
+	Scopes              []string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	FamilyID            string
+	CreatedAt           time.Time
+	ExpiresAt           time.Time
+	ConsumedAt          *time.Time
+}
+
+// RefreshToken is the server-side record for an opaque refresh token.
+// Only the SHA-256 hash of the raw token is persisted.
+type RefreshToken struct {
+	TokenHash      []byte
+	FamilyID       string
+	ClientID       string
+	AgentID        string
+	Subject        string
+	Audience       string
+	Scopes         []string
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	RevokedAt      *time.Time
+	ReplacedByHash []byte
+}
+
+// AuditEvent is an append-only encrypted audit record. Plaintext trace data is
+// never stored in these fields.
+type AuditEvent struct {
+	EventID    string
+	AgentID    string
+	EventType  string
+	OccurredAt time.Time
+	KeyID      string
+	WrappedDEK []byte
+	Nonce      []byte
+	Ciphertext []byte
+}
+
+// NewID returns a cryptographically random 128-bit identifier encoded as hex.
+func NewID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate random identifier: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}

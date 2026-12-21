@@ -385,12 +385,41 @@ func TestOAuthDiscoveryAndAuthorizeContract(t *testing.T) {
 	if len(methods) != 1 || methods[0] != "S256" {
 		t.Errorf("code_challenge_method enum = %v, want only S256", methods)
 	}
+	resourceParam := requireParameter(t, authorize, "resource", "query")
+	if !resourceParam.Required {
+		t.Error("resource/audience must be required")
+	}
+
+	authorizePost := requireOperation(t, doc, "/oauth/authorize", "post")
+	if authorizePost.RequestBody == nil || !authorizePost.RequestBody.Required {
+		t.Fatal("POST /oauth/authorize must require a form request body")
+	}
+	formMT, ok := authorizePost.RequestBody.Content["application/x-www-form-urlencoded"]
+	if !ok {
+		t.Fatal("POST /oauth/authorize must accept application/x-www-form-urlencoded")
+	}
+	authorizeRequest := requireSchemaRef(t, doc, formMT.Schema, "#/components/schemas/AuthorizeRequest")
+	requireContainsAll(t, "AuthorizeRequest.required",
+		requireStringList(t, authorizeRequest, "required"),
+		"response_type", "client_id", "redirect_uri", "resource", "code_challenge", "code_challenge_method",
+	)
+	if got := schemaProperty(t, authorizeRequest, "code_challenge_method")["enum"]; fmt.Sprint(got) != "[S256]" {
+		t.Errorf("AuthorizeRequest.code_challenge_method.enum = %v, want [S256]", got)
+	}
+	if got := schemaProperty(t, authorizeRequest, "resource")["format"]; got != "uri" {
+		t.Errorf("AuthorizeRequest.resource.format = %v, want uri", got)
+	}
 
 	if _, ok := authorize.Responses["302"]; !ok {
 		t.Error("authorize must define 302 redirect response")
 	}
+	if _, ok := authorizePost.Responses["302"]; !ok {
+		t.Error("POST authorize must define 302 redirect response")
+	}
 	requireProblemResponse(t, authorize, "400")
 	requireProblemResponse(t, authorize, "500")
+	requireProblemResponse(t, authorizePost, "400")
+	requireProblemResponse(t, authorizePost, "500")
 }
 
 func TestOAuthTokenAndRevocationContract(t *testing.T) {
@@ -551,7 +580,7 @@ func TestMCPProxyContract(t *testing.T) {
 	if _, ok := mcp.Responses["202"]; !ok {
 		t.Error("/mcp must define 202 for JSON-RPC notifications")
 	}
-	for _, status := range []string{"400", "401", "403", "429", "500", "502", "504"} {
+	for _, status := range []string{"400", "401", "403", "413", "429", "500", "502", "503", "504"} {
 		requireProblemResponse(t, mcp, status)
 	}
 }
@@ -589,7 +618,7 @@ func TestOperationalEndpointsAndProblemContract(t *testing.T) {
 		requireStringList(t, problem, "required"),
 		"type", "title", "status",
 	)
-	for _, property := range []string{"type", "title", "status", "detail", "instance"} {
+	for _, property := range []string{"type", "title", "status", "detail", "instance", "error"} {
 		_ = schemaProperty(t, problem, property)
 	}
 	if problem["additionalProperties"] != true {

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:mcp-oauth21-security-gateway:schema:mcp-tool-policy:v1",
   "title": "MCP Tool Policy",
-  "description": "Declarative, deny-by-default policy that binds OAuth-authenticated agent identities to allowed OAuth scopes, per-tool RBAC/ABAC allow/deny rules, argument redaction rules, and per-tool rate limits. Rules are evaluated in order and the first matching rule wins; a request is denied when required scopes are missing or no rule allows it.",
+  "description": "Declarative, deny-by-default policy that binds OAuth-authenticated agent identities to allowed OAuth scopes, per-tool RBAC/ABAC allow/deny rules, argument redaction rules, and per-tool rate limits. All matching rules are evaluated and any matching deny overrides allow; a request is denied when required scopes are missing or no rule allows it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "agents", "tools"],
@@ -14,7 +14,7 @@
     },
     "agents": {
       "type": "array",
-      "description": "Bound bot/agent identities. Each subject must equal agent:<id> and agent IDs should be unique across the document.",
+      "description": "Bound bot/agent identities. Each subject must equal agent:<id> and agent IDs and subjects must be unique across the document.",
       "minItems": 1,
       "items": {
         "$ref": "#/$defs/agent"
@@ -161,7 +161,7 @@
         },
         "rules": {
           "type": "array",
-          "description": "Ordered allow/deny rules. First matching rule wins; no match denies.",
+          "description": "Allow/deny rules evaluated in full. Any matching deny overrides allow; no matching allow denies.",
           "minItems": 1,
           "items": {
             "$ref": "#/$defs/rule"
@@ -169,7 +169,7 @@
         },
         "redaction": {
           "type": "array",
-          "description": "Argument redaction rules applied before logging, telemetry export, and forwarding.",
+          "description": "Argument redaction rules applied to trace and log copies before persistence or logging; arguments forwarded to tools are not mutated.",
           "minItems": 1,
           "items": {
             "$ref": "#/$defs/redactionRule"

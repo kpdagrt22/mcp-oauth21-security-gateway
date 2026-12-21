@@ -119,8 +119,11 @@ paths:
             enum: [S256]
         - name: resource
           in: query
-          required: false
-          description: RFC 8707 resource indicator identifying the target MCP server audience.
+          required: true
+          description: |
+            RFC 8707 resource indicator identifying the target MCP server
+            audience. Must exactly match the configured gateway audience and
+            the client's registered allowed audiences.
           schema:
             type: string
             format: uri
@@ -139,7 +142,48 @@ paths:
                 type: string
                 const: no-store
         '400':
-          description: Invalid request, unsupported response type, invalid PKCE challenge, or invalid scope.
+          description: Invalid request, unsupported response type, invalid PKCE challenge, invalid audience, or invalid scope.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Unexpected server error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags: [OAuth]
+      operationId: authorizePost
+      summary: Start an OAuth 2.1 authorization-code flow with a form POST
+      description: |
+        Form-encoded variant of GET /oauth/authorize. Validates the registered
+        client, exact redirect URI, mandatory PKCE S256 challenge, explicit
+        resource/audience, and requested scopes before redirecting with a
+        single-use authorization code.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AuthorizeRequest'
+      responses:
+        '302':
+          description: Redirect to the validated redirect URI with a single-use authorization code.
+          headers:
+            Location:
+              description: Redirect URI containing the authorization code and original state.
+              schema:
+                type: string
+                format: uri
+            Cache-Control:
+              description: Prevents caching of authorization redirects.
+              schema:
+                type: string
+                const: no-store
+        '400':
+          description: Invalid request, unsupported response type, invalid PKCE challenge, invalid audience, or invalid scope.
           content:
             application/problem+json:
               schema:
@@ -288,15 +332,21 @@ paths:
       summary: Proxy an authenticated MCP JSON-RPC 2.0 request
       description: |
         Authenticates the bearer access token, resolves the bound agent
-        identity, enforces OAuth scopes and per-tool RBAC/ABAC policy, applies
-        argument redaction and rate limits, and forwards allowed MCP JSON-RPC
-        requests to the configured upstream MCP server.
+        identity, and enforces a default-deny JSON-RPC method allowlist.
+        Lifecycle/discovery methods (initialize, notifications/initialized,
+        ping, tools/list) are explicitly allowlisted; tools/call is evaluated
+        by the explicit-deny-overrides-allow RBAC/ABAC policy engine with
+        per-tool rate limits. Unknown or unlisted methods are rejected with 403
+        and recorded in the encrypted append-only audit log. Argument
+        redaction applies to trace/log copies only; forwarded payloads are not
+        mutated. Allowed requests are proxied to the configured upstream MCP
+        server over HTTPS with TLS 1.2+ enforced (or HTTP for local dev).
 
         HTTP-level authentication, authorization, and rate-limit failures use
         RFC 9457 Problem Details. For authenticated requests with a JSON-RPC id,
-        protocol and upstream errors are returned as a 200 JSON-RPC error
-        response. Requests without an id are JSON-RPC notifications and receive
-        202 Accepted when queued for forwarding.
+        valid upstream JSON-RPC responses are returned with HTTP 200. Requests
+        without an id are JSON-RPC notifications and receive 202 Accepted when
+        forwarded.
       security:
         - bearerAuth: []
       requestBody:
@@ -340,7 +390,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: Authenticated agent is not permitted to invoke the requested tool or scope.
+          description: Authenticated agent is not permitted to invoke the requested tool, scope, or JSON-RPC method.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body exceeds the configured maximum size.
           content:
             application/problem+json:
               schema:
@@ -365,6 +421,12 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '502':
           description: Upstream MCP server returned an invalid or failed response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Upstream MCP server is unavailable or not configured.
           content:
             application/problem+json:
               schema:
@@ -478,7 +540,51 @@ components:
           type: string
           format: uri-reference
           description: URI reference identifying this occurrence.
+        error:
+          type: string
+          description: Optional machine-readable error code extension (OAuth error codes and gateway policy/auth codes).
       additionalProperties: true
+    AuthorizeRequest:
+      type: object
+      description: Form-encoded authorization request accepted by POST /oauth/authorize.
+      required:
+        - response_type
+        - client_id
+        - redirect_uri
+        - resource
+        - code_challenge
+        - code_challenge_method
+      properties:
+        response_type:
+          type: string
+          const: code
+        client_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        redirect_uri:
+          type: string
+          format: uri
+        scope:
+          type: string
+          maxLength: 1024
+        state:
+          type: string
+          minLength: 1
+          maxLength: 512
+        resource:
+          type: string
+          format: uri
+          description: Validated target MCP audience; must equal the configured gateway audience.
+        code_challenge:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        code_challenge_method:
+          type: string
+          enum: [S256]
+      additionalProperties: false
     AuthorizationServerMetadata:
       type: object
       description: OAuth 2.1 authorization server metadata.

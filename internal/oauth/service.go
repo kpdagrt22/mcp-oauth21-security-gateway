@@ -1,0 +1,618 @@
+package oauth
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
+)
+
+// AgentCatalog resolves a client-bound agent ID to its subject and allowed
+// scopes.
+type AgentCatalog interface {
+	AgentForToken(agentID string) (subject string, allowedScopes []string, ok bool)
+}
+
+// Auditor receives security audit events. Implementations must encrypt traces
+// before persistence.
+type Auditor interface {
+	Record(ctx context.Context, eventType, agentID string, trace any) error
+}
+
+// ServiceConfig controls issuer, audience, and token lifetimes.
+type ServiceConfig struct {
+	Issuer          string
+	Audience        string
+	AccessTokenTTL  time.Duration
+	RefreshTokenTTL time.Duration
+	AuthCodeTTL     time.Duration
+}
+
+// ServiceDependencies are the collaborators required by Service.
+type ServiceDependencies struct {
+	Store   store.OAuthStore
+	Agents  AgentCatalog
+	JWT     *JWTManager
+	Auditor Auditor
+	Logger  *slog.Logger
+}
+
+// OAuthError is an OAuth protocol error safe to expose in Problem Details.
+type OAuthError struct {
+	Code        string
+	Description string
+}
+
+func (e *OAuthError) Error() string {
+	return e.Code + ": " + e.Description
+}
+
+func oauthError(code, description string) error {
+	return &OAuthError{Code: code, Description: description}
+}
+
+// Service implements OAuth 2.1 authorization, token rotation, and revocation.
+type Service struct {
+	cfg     ServiceConfig
+	store   store.OAuthStore
+	agents  AgentCatalog
+	jwt     *JWTManager
+	auditor Auditor
+	logger  *slog.Logger
+	now     func() time.Time
+	random  io.Reader
+}
+
+// NewService validates dependencies and creates an OAuth service.
+func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
+	if strings.TrimSpace(cfg.Issuer) == "" {
+		return nil, errors.New("oauth: issuer is required")
+	}
+	if strings.TrimSpace(cfg.Audience) == "" {
+		return nil, errors.New("oauth: audience is required")
+	}
+	if cfg.AccessTokenTTL < time.Second {
+		return nil, errors.New("oauth: access token TTL must be at least one second")
+	}
+	if cfg.RefreshTokenTTL < time.Second {
+		return nil, errors.New("oauth: refresh token TTL must be at least one second")
+	}
+	if cfg.AuthCodeTTL < time.Second {
+		return nil, errors.New("oauth: authorization code TTL must be at least one second")
+	}
+	if deps.Store == nil {
+		return nil, errors.New("oauth: store is required")
+	}
+	if deps.Agents == nil {
+		return nil, errors.New("oauth: agent catalog is required")
+	}
+	if deps.JWT == nil {
+		return nil, errors.New("oauth: JWT manager is required")
+	}
+	if deps.Auditor == nil {
+		return nil, errors.New("oauth: auditor is required")
+	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{
+		cfg:     cfg,
+		store:   deps.Store,
+		agents:  deps.Agents,
+		jwt:     deps.JWT,
+		auditor: deps.Auditor,
+		logger:  logger,
+		now:     time.Now,
+		random:  rand.Reader,
+	}, nil
+}
+
+// AuthorizeRequest holds validated inputs for the authorization endpoint.
+type AuthorizeRequest struct {
+	ResponseType        string
+	ClientID            string
+	RedirectURI         string
+	Scope               string
+	State               string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	Resource            string
+}
+
+// AuthorizeResult is returned after a successful authorization request.
+type AuthorizeResult struct {
+	Code        string
+	RedirectURL string
+}
+
+// Authorize validates the client, redirect URI, audience, scopes, and PKCE
+// S256 challenge, then stores a hashed single-use authorization code.
+func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (AuthorizeResult, error) {
+	if req.ResponseType != "code" {
+		return AuthorizeResult{}, oauthError("unsupported_response_type", "response_type must be code")
+	}
+	if strings.TrimSpace(req.ClientID) == "" || strings.TrimSpace(req.RedirectURI) == "" {
+		return AuthorizeResult{}, oauthError("invalid_request", "client_id and redirect_uri are required")
+	}
+	if req.CodeChallengeMethod != pkceMethodS256 || !ValidCodeChallenge(req.CodeChallenge) {
+		return AuthorizeResult{}, oauthError("invalid_request", "PKCE S256 code_challenge is required")
+	}
+	if strings.TrimSpace(req.Resource) == "" {
+		return AuthorizeResult{}, oauthError("invalid_target", "resource is required")
+	}
+	if req.Resource != s.cfg.Audience {
+		return AuthorizeResult{}, oauthError("invalid_target", "resource is not the gateway audience")
+	}
+
+	client, err := s.store.GetClient(ctx, req.ClientID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return AuthorizeResult{}, oauthError("invalid_client", "client is not registered")
+		}
+		return AuthorizeResult{}, fmt.Errorf("oauth: load client: %w", err)
+	}
+	if !client.Enabled {
+		return AuthorizeResult{}, oauthError("invalid_client", "client is disabled")
+	}
+	if !slices.Contains(client.RedirectURIs, req.RedirectURI) {
+		return AuthorizeResult{}, oauthError("invalid_request", "redirect_uri is not registered for client")
+	}
+	if !slices.Contains(client.AllowedAudiences, req.Resource) {
+		return AuthorizeResult{}, oauthError("invalid_target", "resource is not allowed for client")
+	}
+
+	subject, agentScopes, ok := s.agents.AgentForToken(client.AgentID)
+	if !ok || subject != "agent:"+client.AgentID {
+		return AuthorizeResult{}, oauthError("unauthorized_client", "client is not bound to a registered agent")
+	}
+	grantedScopes, err := selectGrantedScopes(req.Scope, client.AllowedScopes, agentScopes)
+	if err != nil {
+		return AuthorizeResult{}, err
+	}
+
+	redirectURL, err := url.Parse(req.RedirectURI)
+	if err != nil || !redirectURL.IsAbs() || redirectURL.Fragment != "" {
+		return AuthorizeResult{}, oauthError("invalid_request", "redirect_uri must be an absolute URI without a fragment")
+	}
+
+	rawCode, err := s.newOpaqueToken()
+	if err != nil {
+		return AuthorizeResult{}, fmt.Errorf("oauth: generate authorization code: %w", err)
+	}
+	now := s.now().UTC()
+	code := store.AuthCode{
+		CodeHash:            hashOpaqueToken(rawCode),
+		ClientID:            client.ID,
+		AgentID:             client.AgentID,
+		RedirectURI:         req.RedirectURI,
+		Audience:            req.Resource,
+		Scopes:              grantedScopes,
+		CodeChallenge:       req.CodeChallenge,
+		CodeChallengeMethod: pkceMethodS256,
+		CreatedAt:           now,
+		ExpiresAt:           now.Add(s.cfg.AuthCodeTTL),
+	}
+	if err := s.store.CreateAuthCode(ctx, code); err != nil {
+		return AuthorizeResult{}, fmt.Errorf("oauth: store authorization code: %w", err)
+	}
+
+	query := redirectURL.Query()
+	query.Set("code", rawCode)
+	if req.State != "" {
+		query.Set("state", req.State)
+	}
+	redirectURL.RawQuery = query.Encode()
+	return AuthorizeResult{Code: rawCode, RedirectURL: redirectURL.String()}, nil
+}
+
+// TokenRequest holds inputs for authorization_code and refresh_token grants.
+type TokenRequest struct {
+	GrantType    string
+	Code         string
+	RedirectURI  string
+	ClientID     string
+	CodeVerifier string
+	Resource     string
+	RefreshToken string
+	Scope        string
+}
+
+// TokenResponse is the OAuth 2.1 token response.
+type TokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	RefreshToken string `json:"refresh_token"`
+	Scope        string `json:"scope"`
+}
+
+// Token dispatches authorization_code and refresh_token grants.
+func (s *Service) Token(ctx context.Context, req TokenRequest) (TokenResponse, error) {
+	switch req.GrantType {
+	case "authorization_code":
+		return s.exchangeAuthorizationCode(ctx, req)
+	case "refresh_token":
+		return s.refresh(ctx, req)
+	default:
+		return TokenResponse{}, oauthError("unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
+	}
+}
+
+func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenRequest) (TokenResponse, error) {
+	if req.Code == "" || req.ClientID == "" || req.RedirectURI == "" || req.CodeVerifier == "" {
+		return TokenResponse{}, oauthError("invalid_request", "code, client_id, redirect_uri, and code_verifier are required")
+	}
+	if !ValidCodeVerifier(req.CodeVerifier) {
+		return TokenResponse{}, oauthError("invalid_grant", "invalid code_verifier")
+	}
+
+	codeHash := hashOpaqueToken(req.Code)
+	now := s.now().UTC()
+	code, err := s.store.GetAuthCode(ctx, codeHash)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return TokenResponse{}, oauthError("invalid_grant", "authorization code is invalid")
+		}
+		return TokenResponse{}, fmt.Errorf("oauth: load authorization code: %w", err)
+	}
+	if code.ConsumedAt != nil {
+		s.revokeFamilyAndAudit(ctx, "oauth.auth_code.replay", code.FamilyID, code.AgentID, now, map[string]any{
+			"client_id": code.ClientID,
+			"family_id": code.FamilyID,
+			"reason":    "authorization_code_replay",
+		})
+		return TokenResponse{}, oauthError("invalid_grant", "authorization code has already been used")
+	}
+	if !code.ExpiresAt.After(now) {
+		return TokenResponse{}, oauthError("invalid_grant", "authorization code has expired")
+	}
+	if code.ClientID != req.ClientID || code.RedirectURI != req.RedirectURI {
+		return TokenResponse{}, oauthError("invalid_grant", "authorization code binding mismatch")
+	}
+	if req.Resource != "" && req.Resource != code.Audience {
+		return TokenResponse{}, oauthError("invalid_target", "resource does not match authorization code")
+	}
+	if code.CodeChallengeMethod != pkceMethodS256 || !VerifyPKCE(req.CodeVerifier, code.CodeChallenge) {
+		return TokenResponse{}, oauthError("invalid_grant", "PKCE verification failed")
+	}
+
+	subject, agentScopes, ok := s.agents.AgentForToken(code.AgentID)
+	if !ok || subject != "agent:"+code.AgentID {
+		return TokenResponse{}, oauthError("invalid_grant", "bound agent is no longer registered")
+	}
+	for _, scope := range code.Scopes {
+		if !slices.Contains(agentScopes, scope) {
+			return TokenResponse{}, oauthError("invalid_grant", "authorization code scope is no longer allowed")
+		}
+	}
+
+	familyID, err := store.NewID()
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("oauth: generate token family ID: %w", err)
+	}
+	consumed, err := s.store.ConsumeAuthCode(ctx, codeHash, familyID, now)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrAuthCodeReplayed):
+			s.revokeFamilyAndAudit(ctx, "oauth.auth_code.replay", consumed.FamilyID, consumed.AgentID, now, map[string]any{
+				"client_id": consumed.ClientID,
+				"family_id": consumed.FamilyID,
+				"reason":    "authorization_code_replay",
+			})
+			return TokenResponse{}, oauthError("invalid_grant", "authorization code has already been used")
+		case errors.Is(err, store.ErrAuthCodeExpired), errors.Is(err, store.ErrNotFound):
+			return TokenResponse{}, oauthError("invalid_grant", "authorization code is invalid or expired")
+		default:
+			return TokenResponse{}, fmt.Errorf("oauth: consume authorization code: %w", err)
+		}
+	}
+
+	rawRefresh, err := s.newOpaqueToken()
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("oauth: generate refresh token: %w", err)
+	}
+	refresh := store.RefreshToken{
+		TokenHash: hashOpaqueToken(rawRefresh),
+		FamilyID:  consumed.FamilyID,
+		ClientID:  consumed.ClientID,
+		AgentID:   consumed.AgentID,
+		Subject:   subject,
+		Audience:  consumed.Audience,
+		Scopes:    cloneStrings(consumed.Scopes),
+		CreatedAt: now,
+		ExpiresAt: now.Add(s.cfg.RefreshTokenTTL),
+	}
+	if err := s.store.CreateRefreshToken(ctx, refresh); err != nil {
+		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", consumed.FamilyID, consumed.AgentID, now, map[string]any{
+			"client_id": consumed.ClientID,
+			"family_id": consumed.FamilyID,
+			"reason":    "refresh_token_persist_failed",
+		})
+		return TokenResponse{}, fmt.Errorf("oauth: persist refresh token: %w", err)
+	}
+
+	accessToken, err := s.signAccessToken(now, consumed.ClientID, consumed.AgentID, subject, consumed.Audience, consumed.FamilyID, consumed.Scopes)
+	if err != nil {
+		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", consumed.FamilyID, consumed.AgentID, now, map[string]any{
+			"client_id": consumed.ClientID,
+			"family_id": consumed.FamilyID,
+			"reason":    "access_token_sign_failed",
+		})
+		return TokenResponse{}, fmt.Errorf("oauth: sign access token: %w", err)
+	}
+
+	return TokenResponse{
+		AccessToken:  accessToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(s.cfg.AccessTokenTTL / time.Second),
+		RefreshToken: rawRefresh,
+		Scope:        strings.Join(consumed.Scopes, " "),
+	}, nil
+}
+
+func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse, error) {
+	if req.RefreshToken == "" || req.ClientID == "" {
+		return TokenResponse{}, oauthError("invalid_request", "refresh_token and client_id are required")
+	}
+	now := s.now().UTC()
+	oldHash := hashOpaqueToken(req.RefreshToken)
+	existing, err := s.store.GetRefreshToken(ctx, oldHash)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return TokenResponse{}, oauthError("invalid_grant", "refresh token is invalid")
+		}
+		return TokenResponse{}, fmt.Errorf("oauth: load refresh token: %w", err)
+	}
+	if existing.RevokedAt != nil || len(existing.ReplacedByHash) > 0 {
+		s.revokeFamilyAndAudit(ctx, "oauth.refresh_token.reuse", existing.FamilyID, existing.AgentID, now, map[string]any{
+			"client_id": existing.ClientID,
+			"family_id": existing.FamilyID,
+			"reason":    "refresh_token_reuse",
+		})
+		return TokenResponse{}, oauthError("invalid_grant", "refresh token is no longer active")
+	}
+	if !existing.ExpiresAt.After(now) {
+		return TokenResponse{}, oauthError("invalid_grant", "refresh token has expired")
+	}
+	if existing.ClientID != req.ClientID {
+		return TokenResponse{}, oauthError("invalid_grant", "refresh token client binding mismatch")
+	}
+	if req.Resource != "" && req.Resource != existing.Audience {
+		return TokenResponse{}, oauthError("invalid_target", "resource does not match refresh token")
+	}
+
+	subject, agentScopes, ok := s.agents.AgentForToken(existing.AgentID)
+	if !ok || subject != existing.Subject || subject != "agent:"+existing.AgentID {
+		return TokenResponse{}, oauthError("invalid_grant", "bound agent is no longer registered")
+	}
+	grantedScopes, err := narrowGrantedScopes(req.Scope, existing.Scopes, agentScopes)
+	if err != nil {
+		return TokenResponse{}, err
+	}
+
+	rawRefresh, err := s.newOpaqueToken()
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("oauth: generate refresh token: %w", err)
+	}
+	newHash := hashOpaqueToken(rawRefresh)
+	rotated, err := s.store.RotateRefreshToken(ctx, oldHash, newHash, grantedScopes, now.Add(s.cfg.RefreshTokenTTL), now)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrRefreshTokenReuse):
+			s.revokeFamilyAndAudit(ctx, "oauth.refresh_token.reuse", rotated.FamilyID, rotated.AgentID, now, map[string]any{
+				"client_id": rotated.ClientID,
+				"family_id": rotated.FamilyID,
+				"reason":    "refresh_token_reuse",
+			})
+			return TokenResponse{}, oauthError("invalid_grant", "refresh token is no longer active")
+		case errors.Is(err, store.ErrRefreshTokenExpired), errors.Is(err, store.ErrNotFound):
+			return TokenResponse{}, oauthError("invalid_grant", "refresh token is invalid or expired")
+		default:
+			return TokenResponse{}, fmt.Errorf("oauth: rotate refresh token: %w", err)
+		}
+	}
+
+	accessToken, err := s.signAccessToken(now, rotated.ClientID, rotated.AgentID, rotated.Subject, rotated.Audience, rotated.FamilyID, rotated.Scopes)
+	if err != nil {
+		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", rotated.FamilyID, rotated.AgentID, now, map[string]any{
+			"client_id": rotated.ClientID,
+			"family_id": rotated.FamilyID,
+			"reason":    "access_token_sign_failed",
+		})
+		return TokenResponse{}, fmt.Errorf("oauth: sign access token: %w", err)
+	}
+
+	return TokenResponse{
+		AccessToken:  accessToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(s.cfg.AccessTokenTTL / time.Second),
+		RefreshToken: rawRefresh,
+		Scope:        strings.Join(rotated.Scopes, " "),
+	}, nil
+}
+
+// Revoke processes a token revocation request. Unknown, already revoked, and
+// mismatched-client tokens return nil after a well-formed request to avoid
+// token-state enumeration.
+func (s *Service) Revoke(ctx context.Context, token, clientID string) error {
+	if strings.TrimSpace(token) == "" || strings.TrimSpace(clientID) == "" {
+		return oauthError("invalid_request", "token and client_id are required")
+	}
+	now := s.now().UTC()
+
+	refreshRecord, err := s.store.GetRefreshToken(ctx, hashOpaqueToken(token))
+	if err == nil {
+		if refreshRecord.ClientID == clientID {
+			if err := s.store.RevokeTokenFamily(ctx, refreshRecord.FamilyID, now); err != nil {
+				return fmt.Errorf("oauth: revoke token family: %w", err)
+			}
+			s.recordAudit(ctx, "oauth.token.revoked", refreshRecord.AgentID, map[string]any{
+				"client_id": refreshRecord.ClientID,
+				"family_id": refreshRecord.FamilyID,
+				"reason":    "client_revocation",
+			})
+		}
+		return nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("oauth: lookup refresh token for revocation: %w", err)
+	}
+
+	claims, parseErr := s.jwt.ParseAccessToken(token)
+	if parseErr == nil && claims.ClientID == clientID && claims.SessionID != "" {
+		if err := s.store.RevokeTokenFamily(ctx, claims.SessionID, now); err != nil {
+			return fmt.Errorf("oauth: revoke token family from access token: %w", err)
+		}
+		s.recordAudit(ctx, "oauth.token.revoked", claims.AgentID, map[string]any{
+			"client_id": claims.ClientID,
+			"family_id": claims.SessionID,
+			"reason":    "client_revocation",
+		})
+	}
+	return nil
+}
+
+// MetadataResponse is the RFC 8414-style authorization server metadata document.
+type MetadataResponse struct {
+	Issuer                            string   `json:"issuer"`
+	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
+	TokenEndpoint                     string   `json:"token_endpoint"`
+	RevocationEndpoint                string   `json:"revocation_endpoint"`
+	ResponseTypesSupported            []string `json:"response_types_supported"`
+	GrantTypesSupported               []string `json:"grant_types_supported"`
+	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
+	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+}
+
+// Metadata returns authorization server metadata matching api/openapi.yaml.
+func (s *Service) Metadata() MetadataResponse {
+	base := strings.TrimRight(s.cfg.Issuer, "/")
+	return MetadataResponse{
+		Issuer:                            s.cfg.Issuer,
+		AuthorizationEndpoint:             base + "/oauth/authorize",
+		TokenEndpoint:                     base + "/oauth/token",
+		RevocationEndpoint:                base + "/oauth/revoke",
+		ResponseTypesSupported:            []string{"code"},
+		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
+		CodeChallengeMethodsSupported:     []string{"S256"},
+		TokenEndpointAuthMethodsSupported: []string{"none"},
+	}
+}
+
+func (s *Service) signAccessToken(now time.Time, clientID, agentID, subject, audience, familyID string, scopes []string) (string, error) {
+	jti, err := store.NewID()
+	if err != nil {
+		return "", err
+	}
+	claims := Claims{
+		Issuer:    s.cfg.Issuer,
+		Subject:   subject,
+		Audience:  audience,
+		ExpiresAt: now.Add(s.cfg.AccessTokenTTL).Unix(),
+		IssuedAt:  now.Unix(),
+		JWTID:     jti,
+		Scope:     strings.Join(scopes, " "),
+		AgentID:   agentID,
+		SessionID: familyID,
+		ClientID:  clientID,
+	}
+	return s.jwt.SignAccessToken(claims)
+}
+
+func (s *Service) newOpaqueToken() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := io.ReadFull(s.random, raw); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func (s *Service) revokeFamilyAndAudit(ctx context.Context, eventType, familyID, agentID string, now time.Time, trace map[string]any) {
+	if familyID != "" {
+		if err := s.store.RevokeTokenFamily(ctx, familyID, now); err != nil {
+			s.logger.Error("failed to revoke token family", "event_type", eventType, "error", err)
+		}
+	}
+	s.recordAudit(ctx, eventType, agentID, trace)
+}
+
+func (s *Service) recordAudit(ctx context.Context, eventType, agentID string, trace map[string]any) {
+	if err := s.auditor.Record(ctx, eventType, agentID, trace); err != nil {
+		s.logger.Error("failed to record security audit event", "event_type", eventType, "error", err)
+	}
+}
+
+func selectGrantedScopes(requested string, clientScopes, agentScopes []string) ([]string, error) {
+	if strings.TrimSpace(requested) == "" {
+		intersection := make([]string, 0, len(agentScopes))
+		for _, scope := range agentScopes {
+			if slices.Contains(clientScopes, scope) {
+				intersection = append(intersection, scope)
+			}
+		}
+		if len(intersection) == 0 {
+			return nil, oauthError("invalid_scope", "no scopes are permitted for this client and agent")
+		}
+		return intersection, nil
+	}
+
+	seen := make(map[string]struct{})
+	granted := make([]string, 0)
+	for _, scope := range strings.Fields(requested) {
+		if _, exists := seen[scope]; exists {
+			continue
+		}
+		if !slices.Contains(clientScopes, scope) || !slices.Contains(agentScopes, scope) {
+			return nil, oauthError("invalid_scope", "requested scope is not allowed for this client and agent")
+		}
+		seen[scope] = struct{}{}
+		granted = append(granted, scope)
+	}
+	if len(granted) == 0 {
+		return nil, oauthError("invalid_scope", "at least one scope is required")
+	}
+	return granted, nil
+}
+
+func narrowGrantedScopes(requested string, previous, agentScopes []string) ([]string, error) {
+	if strings.TrimSpace(requested) == "" {
+		for _, scope := range previous {
+			if !slices.Contains(agentScopes, scope) {
+				return nil, oauthError("invalid_grant", "refresh token scope is no longer allowed")
+			}
+		}
+		return cloneStrings(previous), nil
+	}
+	seen := make(map[string]struct{})
+	granted := make([]string, 0)
+	for _, scope := range strings.Fields(requested) {
+		if _, exists := seen[scope]; exists {
+			continue
+		}
+		if !slices.Contains(previous, scope) || !slices.Contains(agentScopes, scope) {
+			return nil, oauthError("invalid_scope", "requested scope exceeds the original grant")
+		}
+		seen[scope] = struct{}{}
+		granted = append(granted, scope)
+	}
+	if len(granted) == 0 {
+		return nil, oauthError("invalid_scope", "at least one scope is required")
+	}
+	return granted, nil
+}
+
+func cloneStrings(values []string) []string {
+	out := make([]string, len(values))
+	copy(out, values)
+	return out
+}

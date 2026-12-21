@@ -6,7 +6,7 @@ DOCKER ?= docker
 BINARY ?= bin/gateway
 IMAGE ?= mcp-gateway:local
 
-.PHONY: fmt vet lint vuln test test-race build docker-build validate-contracts
+.PHONY: fmt vet lint vuln test test-race test-integration build docker-build validate-contracts
 
 fmt:
 	$(GOFMT) -s -w .
@@ -25,6 +25,9 @@ test:
 
 test-race:
 	$(GO) test -race -cover ./...
+
+test-integration:
+	$(GO) test -race -v ./internal/store/postgres/...
 
 build:
 	@mkdir -p $(dir $(BINARY))

@@ -1,0 +1,339 @@
+// Package memory provides a concurrency-safe in-memory implementation of the
+// gateway store for tests and local development.
+package memory
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
+)
+
+// Store is an in-memory implementation of store.Store.
+type Store struct {
+	mu          sync.RWMutex
+	clients     map[string]store.Client
+	authCodes   map[string]store.AuthCode
+	refresh     map[string]store.RefreshToken
+	auditEvents map[string]store.AuditEvent
+}
+
+// New returns an initialized in-memory store.
+func New() *Store {
+	return &Store{
+		clients:     make(map[string]store.Client),
+		authCodes:   make(map[string]store.AuthCode),
+		refresh:     make(map[string]store.RefreshToken),
+		auditEvents: make(map[string]store.AuditEvent),
+	}
+}
+
+// CreateClient stores a new client.
+func (s *Store) CreateClient(ctx context.Context, client store.Client) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if client.ID == "" {
+		return errors.New("memory store: client ID is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.clients[client.ID]; exists {
+		return store.ErrAlreadyExists
+	}
+	if client.CreatedAt.IsZero() {
+		client.CreatedAt = time.Now().UTC()
+	}
+	s.clients[client.ID] = cloneClient(client)
+	return nil
+}
+
+// GetClient returns a client by ID.
+func (s *Store) GetClient(ctx context.Context, clientID string) (store.Client, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Client{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	client, ok := s.clients[clientID]
+	if !ok {
+		return store.Client{}, store.ErrNotFound
+	}
+	return cloneClient(client), nil
+}
+
+// CreateAuthCode stores a new authorization code record.
+func (s *Store) CreateAuthCode(ctx context.Context, code store.AuthCode) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(code.CodeHash) == 0 {
+		return errors.New("memory store: auth code hash is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := string(code.CodeHash)
+	if _, exists := s.authCodes[key]; exists {
+		return store.ErrAlreadyExists
+	}
+	s.authCodes[key] = cloneAuthCode(code)
+	return nil
+}
+
+// GetAuthCode returns an authorization code record by its hash.
+func (s *Store) GetAuthCode(ctx context.Context, codeHash []byte) (store.AuthCode, error) {
+	if err := ctx.Err(); err != nil {
+		return store.AuthCode{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	code, ok := s.authCodes[string(codeHash)]
+	if !ok {
+		return store.AuthCode{}, store.ErrNotFound
+	}
+	return cloneAuthCode(code), nil
+}
+
+// ConsumeAuthCode atomically marks an authorization code as consumed and binds
+// it to the issued token family. A previously consumed code returns the stored
+// record together with store.ErrAuthCodeReplayed.
+func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID string, now time.Time) (store.AuthCode, error) {
+	if err := ctx.Err(); err != nil {
+		return store.AuthCode{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := string(codeHash)
+	code, ok := s.authCodes[key]
+	if !ok {
+		return store.AuthCode{}, store.ErrNotFound
+	}
+	if code.ConsumedAt != nil {
+		return cloneAuthCode(code), store.ErrAuthCodeReplayed
+	}
+	if !code.ExpiresAt.After(now) {
+		return cloneAuthCode(code), store.ErrAuthCodeExpired
+	}
+
+	consumedAt := now.UTC()
+	code.ConsumedAt = &consumedAt
+	code.FamilyID = familyID
+	s.authCodes[key] = cloneAuthCode(code)
+	return cloneAuthCode(code), nil
+}
+
+// CreateRefreshToken stores a new refresh-token record.
+func (s *Store) CreateRefreshToken(ctx context.Context, token store.RefreshToken) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(token.TokenHash) == 0 || token.FamilyID == "" {
+		return errors.New("memory store: refresh token hash and family ID are required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := string(token.TokenHash)
+	if _, exists := s.refresh[key]; exists {
+		return store.ErrAlreadyExists
+	}
+	s.refresh[key] = cloneRefreshToken(token)
+	return nil
+}
+
+// GetRefreshToken returns a refresh-token record by its hash.
+func (s *Store) GetRefreshToken(ctx context.Context, tokenHash []byte) (store.RefreshToken, error) {
+	if err := ctx.Err(); err != nil {
+		return store.RefreshToken{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	token, ok := s.refresh[string(tokenHash)]
+	if !ok {
+		return store.RefreshToken{}, store.ErrNotFound
+	}
+	return cloneRefreshToken(token), nil
+}
+
+// RotateRefreshToken atomically marks oldHash as replaced by newHash and stores
+// the replacement. Presenting an already rotated or revoked token returns the
+// old record with store.ErrRefreshTokenReuse.
+func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, expiresAt, now time.Time) (store.RefreshToken, error) {
+	if err := ctx.Err(); err != nil {
+		return store.RefreshToken{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	oldKey := string(oldHash)
+	old, ok := s.refresh[oldKey]
+	if !ok {
+		return store.RefreshToken{}, store.ErrNotFound
+	}
+	if old.RevokedAt != nil || len(old.ReplacedByHash) > 0 {
+		return cloneRefreshToken(old), store.ErrRefreshTokenReuse
+	}
+	if !old.ExpiresAt.After(now) {
+		return cloneRefreshToken(old), store.ErrRefreshTokenExpired
+	}
+	newKey := string(newHash)
+	if _, exists := s.refresh[newKey]; exists {
+		return store.RefreshToken{}, store.ErrAlreadyExists
+	}
+
+	newToken := store.RefreshToken{
+		TokenHash: cloneBytes(newHash),
+		FamilyID:  old.FamilyID,
+		ClientID:  old.ClientID,
+		AgentID:   old.AgentID,
+		Subject:   old.Subject,
+		Audience:  old.Audience,
+		Scopes:    cloneStrings(scopes),
+		CreatedAt: now.UTC(),
+		ExpiresAt: expiresAt.UTC(),
+	}
+	old.ReplacedByHash = cloneBytes(newHash)
+	s.refresh[oldKey] = cloneRefreshToken(old)
+	s.refresh[newKey] = cloneRefreshToken(newToken)
+	return cloneRefreshToken(newToken), nil
+}
+
+// RevokeTokenFamily marks every token in familyID as revoked. It is idempotent.
+func (s *Store) RevokeTokenFamily(ctx context.Context, familyID string, now time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if familyID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	revokedAt := now.UTC()
+	for key, token := range s.refresh {
+		if token.FamilyID == familyID && token.RevokedAt == nil {
+			token.RevokedAt = &revokedAt
+			s.refresh[key] = cloneRefreshToken(token)
+		}
+	}
+	return nil
+}
+
+// IsTokenFamilyActive reports whether familyID has at least one unrevoked,
+// unexpired refresh-token record.
+func (s *Store) IsTokenFamilyActive(ctx context.Context, familyID string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, token := range s.refresh {
+		if token.FamilyID == familyID && token.RevokedAt == nil && token.ExpiresAt.After(now) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// AppendAuditEvent stores an encrypted audit event.
+func (s *Store) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if event.EventID == "" {
+		return errors.New("memory store: audit event ID is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.auditEvents[event.EventID]; exists {
+		return store.ErrAlreadyExists
+	}
+	s.auditEvents[event.EventID] = cloneAuditEvent(event)
+	return nil
+}
+
+// GetAuditEvent returns an encrypted audit event by ID.
+func (s *Store) GetAuditEvent(ctx context.Context, eventID string) (store.AuditEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return store.AuditEvent{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	event, ok := s.auditEvents[eventID]
+	if !ok {
+		return store.AuditEvent{}, store.ErrNotFound
+	}
+	return cloneAuditEvent(event), nil
+}
+
+// Ping verifies the store is reachable.
+func (s *Store) Ping(ctx context.Context) error {
+	return ctx.Err()
+}
+
+// Close releases resources held by the store.
+func (s *Store) Close() {}
+
+func cloneClient(client store.Client) store.Client {
+	client.RedirectURIs = cloneStrings(client.RedirectURIs)
+	client.AllowedAudiences = cloneStrings(client.AllowedAudiences)
+	client.AllowedScopes = cloneStrings(client.AllowedScopes)
+	return client
+}
+
+func cloneAuthCode(code store.AuthCode) store.AuthCode {
+	code.CodeHash = cloneBytes(code.CodeHash)
+	code.Scopes = cloneStrings(code.Scopes)
+	if code.ConsumedAt != nil {
+		consumed := *code.ConsumedAt
+		code.ConsumedAt = &consumed
+	}
+	return code
+}
+
+func cloneRefreshToken(token store.RefreshToken) store.RefreshToken {
+	token.TokenHash = cloneBytes(token.TokenHash)
+	token.Scopes = cloneStrings(token.Scopes)
+	token.ReplacedByHash = cloneBytes(token.ReplacedByHash)
+	if token.RevokedAt != nil {
+		revoked := *token.RevokedAt
+		token.RevokedAt = &revoked
+	}
+	return token
+}
+
+func cloneAuditEvent(event store.AuditEvent) store.AuditEvent {
+	event.WrappedDEK = cloneBytes(event.WrappedDEK)
+	event.Nonce = cloneBytes(event.Nonce)
+	event.Ciphertext = cloneBytes(event.Ciphertext)
+	return event
+}
+
+func cloneBytes(value []byte) []byte {
+	if value == nil {
+		return nil
+	}
+	out := make([]byte, len(value))
+	copy(out, value)
+	return out
+}
+
+func cloneStrings(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	out := make([]string, len(values))
+	copy(out, values)
+	return out
+}

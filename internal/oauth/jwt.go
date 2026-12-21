@@ -1,0 +1,181 @@
+package oauth
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+// ErrInvalidToken indicates JWT parsing, signature, or claim validation failed.
+var ErrInvalidToken = errors.New("oauth: invalid access token")
+
+// Claims are the access-token claims issued and verified by the gateway.
+type Claims struct {
+	Issuer    string `json:"iss"`
+	Subject   string `json:"sub"`
+	Audience  string `json:"aud"`
+	ExpiresAt int64  `json:"exp"`
+	IssuedAt  int64  `json:"iat"`
+	JWTID     string `json:"jti"`
+	Scope     string `json:"scope"`
+	AgentID   string `json:"agent_id"`
+	SessionID string `json:"sid"`
+	ClientID  string `json:"client_id"`
+}
+
+// Scopes returns the space-delimited scope claim split into tokens.
+func (c Claims) Scopes() []string {
+	return strings.Fields(c.Scope)
+}
+
+// AccessTokenVerifier verifies a raw bearer token against an expected audience.
+type AccessTokenVerifier interface {
+	VerifyAccessToken(raw, expectedAudience string, now time.Time) (Claims, error)
+}
+
+// JWTManager signs and verifies Ed25519 (EdDSA) JWTs using the standard library.
+type JWTManager struct {
+	issuer     string
+	privateKey ed25519.PrivateKey
+	publicKey  ed25519.PublicKey
+}
+
+// NewJWTManager constructs an Ed25519 JWT manager from a 32-byte seed.
+func NewJWTManager(issuer string, seed []byte) (*JWTManager, error) {
+	if strings.TrimSpace(issuer) == "" {
+		return nil, errors.New("oauth: JWT issuer is required")
+	}
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("oauth: Ed25519 seed must be %d bytes", ed25519.SeedSize)
+	}
+	seedCopy := make([]byte, len(seed))
+	copy(seedCopy, seed)
+	privateKey := ed25519.NewKeyFromSeed(seedCopy)
+	publicKey, ok := privateKey.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("oauth: failed to derive Ed25519 public key")
+	}
+	publicCopy := make([]byte, len(publicKey))
+	copy(publicCopy, publicKey)
+	return &JWTManager{
+		issuer:     issuer,
+		privateKey: privateKey,
+		publicKey:  publicCopy,
+	}, nil
+}
+
+// Issuer returns the configured token issuer.
+func (m *JWTManager) Issuer() string {
+	return m.issuer
+}
+
+// SignAccessToken signs claims with EdDSA. The header is fixed to alg=EdDSA,
+// typ=JWT.
+func (m *JWTManager) SignAccessToken(claims Claims) (string, error) {
+	headerJSON := []byte(`{"alg":"EdDSA","typ":"JWT"}`)
+	header := base64.RawURLEncoding.EncodeToString(headerJSON)
+
+	payloadJSON, err := json.Marshal(claims)
+	if err != nil {
+		return "", fmt.Errorf("oauth: marshal JWT claims: %w", err)
+	}
+	payload := base64.RawURLEncoding.EncodeToString(payloadJSON)
+	signingInput := header + "." + payload
+	signature := ed25519.Sign(m.privateKey, []byte(signingInput))
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// VerifyAccessToken verifies signature, header, issuer, audience, timestamps,
+// and required bound-agent claims.
+func (m *JWTManager) VerifyAccessToken(raw, expectedAudience string, now time.Time) (Claims, error) {
+	if strings.TrimSpace(expectedAudience) == "" {
+		return Claims{}, fmt.Errorf("%w: expected audience is required", ErrInvalidToken)
+	}
+	claims, err := m.parseVerified(raw)
+	if err != nil {
+		return Claims{}, err
+	}
+	if claims.Audience != expectedAudience {
+		return Claims{}, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
+	}
+	if claims.ExpiresAt <= now.Unix() {
+		return Claims{}, fmt.Errorf("%w: token expired", ErrInvalidToken)
+	}
+	if claims.IssuedAt > now.Add(time.Minute).Unix() {
+		return Claims{}, fmt.Errorf("%w: token issued in the future", ErrInvalidToken)
+	}
+	return claims, nil
+}
+
+// ParseAccessToken verifies the header, signature, issuer, and required claim
+// presence while ignoring expiration. It is used for revocation lookups only.
+func (m *JWTManager) ParseAccessToken(raw string) (Claims, error) {
+	return m.parseVerified(raw)
+}
+
+func (m *JWTManager) parseVerified(raw string) (Claims, error) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return Claims{}, fmt.Errorf("%w: malformed JWT", ErrInvalidToken)
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Claims{}, fmt.Errorf("%w: malformed header encoding", ErrInvalidToken)
+	}
+	var header struct {
+		Algorithm string `json:"alg"`
+		Type      string `json:"typ"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return Claims{}, fmt.Errorf("%w: malformed header", ErrInvalidToken)
+	}
+	if header.Algorithm != "EdDSA" {
+		return Claims{}, fmt.Errorf("%w: unsupported algorithm", ErrInvalidToken)
+	}
+	if header.Type != "JWT" {
+		return Claims{}, fmt.Errorf("%w: unsupported token type", ErrInvalidToken)
+	}
+
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(signature) != ed25519.SignatureSize {
+		return Claims{}, fmt.Errorf("%w: malformed signature", ErrInvalidToken)
+	}
+	signingInput := []byte(parts[0] + "." + parts[1])
+	if !ed25519.Verify(m.publicKey, signingInput, signature) {
+		return Claims{}, fmt.Errorf("%w: signature verification failed", ErrInvalidToken)
+	}
+
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return Claims{}, fmt.Errorf("%w: malformed payload encoding", ErrInvalidToken)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payloadBytes))
+	decoder.DisallowUnknownFields()
+	var claims Claims
+	if err := decoder.Decode(&claims); err != nil {
+		return Claims{}, fmt.Errorf("%w: malformed claims", ErrInvalidToken)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Claims{}, fmt.Errorf("%w: trailing payload data", ErrInvalidToken)
+	}
+
+	if claims.Issuer != m.issuer {
+		return Claims{}, fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
+	}
+	if claims.Subject == "" || claims.Audience == "" || claims.AgentID == "" ||
+		claims.JWTID == "" || claims.SessionID == "" || claims.ClientID == "" ||
+		strings.TrimSpace(claims.Scope) == "" {
+		return Claims{}, fmt.Errorf("%w: missing required claim", ErrInvalidToken)
+	}
+	if claims.IssuedAt <= 0 || claims.ExpiresAt <= claims.IssuedAt {
+		return Claims{}, fmt.Errorf("%w: invalid token timestamps", ErrInvalidToken)
+	}
+	return claims, nil
+}

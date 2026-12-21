@@ -1,4 +1,5 @@
-// Package server provides the HTTP server and liveness/readiness handlers for the gateway.
+// Package server provides the HTTP server, routes, and liveness/readiness
+// handlers for the gateway.
 package server
 
 import (
@@ -9,24 +10,51 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/problem"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 )
 
 type statusPayload struct {
 	Status string `json:"status"`
 }
 
-// Server owns the HTTP server lifecycle and its operational handlers.
+type readinessPayload struct {
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks,omitempty"`
+}
+
+// Dependencies groups collaborators injected into the HTTP server.
+type Dependencies struct {
+	OAuth          *oauth.Handler
+	Policy         *policy.Policy
+	Auth           *policy.Authenticator
+	Decoder        *guardrails.JSONRPCDecoder
+	Limiter        *guardrails.Limiter
+	Redactor       *guardrails.Redactor
+	Audit          *audit.Recorder
+	Store          store.Store
+	UpstreamURL    *url.URL
+	UpstreamClient *http.Client
+}
+
+// Server owns the HTTP server lifecycle and its handlers.
 type Server struct {
 	httpServer      *http.Server
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
+	deps            Dependencies
 }
 
-// New builds a Server with hardened HTTP timeouts and operational endpoints.
-func New(cfg config.Config, logger *slog.Logger) *Server {
+// New builds a Server with hardened HTTP timeouts and configured routes.
+func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -34,11 +62,20 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	srv := &Server{
 		logger:          logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
+		deps:            deps,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", srv.handleHealthz)
 	mux.HandleFunc("GET /readyz", srv.handleReadyz)
+	if deps.OAuth != nil {
+		deps.OAuth.Register(mux)
+	}
+	if mcpDependenciesReady(deps) {
+		mux.Handle("POST /mcp", deps.Auth.Require(http.HandlerFunc(srv.handleMCP)))
+	} else {
+		mux.HandleFunc("POST /mcp", srv.handleMCPUnavailable)
+	}
 
 	srv.httpServer = &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -51,6 +88,11 @@ func New(cfg config.Config, logger *slog.Logger) *Server {
 	}
 
 	return srv
+}
+
+func mcpDependenciesReady(deps Dependencies) bool {
+	return deps.Policy != nil && deps.Auth != nil && deps.Decoder != nil &&
+		deps.Limiter != nil && deps.Redactor != nil && deps.Audit != nil
 }
 
 // Handler returns the HTTP handler chain, primarily for tests and embedding.
@@ -115,8 +157,29 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	s.writeJSON(w, http.StatusOK, statusPayload{Status: "ok"})
 }
 
-func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
-	s.writeJSON(w, http.StatusOK, statusPayload{Status: "ready"})
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Store == nil {
+		s.writeJSON(w, http.StatusOK, readinessPayload{Status: "ready"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.deps.Store.Ping(ctx); err != nil {
+		s.logger.Warn("readiness check failed", "component", "store")
+		s.writeJSON(w, http.StatusServiceUnavailable, readinessPayload{
+			Status: "not_ready",
+			Checks: map[string]string{"store": "unavailable"},
+		})
+		return
+	}
+	s.writeJSON(w, http.StatusOK, readinessPayload{
+		Status: "ready",
+		Checks: map[string]string{"store": "ok"},
+	})
+}
+
+func (s *Server) handleMCPUnavailable(w http.ResponseWriter, _ *http.Request) {
+	problem.WriteStatus(w, http.StatusServiceUnavailable, "mcp_unavailable", "Service Unavailable", "The MCP proxy is not configured.")
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, payload any) {

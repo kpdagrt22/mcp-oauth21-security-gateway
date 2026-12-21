@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,22 @@ func mapLookup(values map[string]string) lookupFunc {
 	return func(key string) (string, bool) {
 		value, ok := values[key]
 		return value, ok
+	}
+}
+
+func testKey() string {
+	return base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+}
+
+func productionEnv() map[string]string {
+	return map[string]string{
+		envEnvironment:    "production",
+		envDatabaseURL:    "postgres://127.0.0.1:5432/gateway",
+		envOAuthIssuer:    "https://gateway.example.test",
+		envAudience:       "https://gateway.example.test/mcp",
+		envJWTPrivateKey:  testKey(),
+		envTraceKEK:       testKey(),
+		envUpstreamMCPURL: "https://mcp.example.test/rpc",
 	}
 }
 
@@ -30,15 +47,20 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadOverrides(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
-		envHTTPAddr:        " 127.0.0.1:9090 ",
-		envEnvironment:     " production ",
-		envShutdownTimeout: "25s",
-		envHTTPReadHeader:  "2s",
-		envHTTPReadTimeout: "12s",
-		envWriteTimeout:    "20s",
-		envHTTPIdleTimeout: "90s",
-	}
+	env := productionEnv()
+	env[envHTTPAddr] = " 127.0.0.1:9090 "
+	env[envShutdownTimeout] = "25s"
+	env[envHTTPReadHeader] = "2s"
+	env[envHTTPReadTimeout] = "12s"
+	env[envWriteTimeout] = "20s"
+	env[envHTTPIdleTimeout] = "90s"
+	env[envPolicyPath] = " configs/test-policy.json "
+	env[envTraceKeyID] = "kms-key-1"
+	env[envUpstreamTimeout] = "7s"
+	env[envMaxRequestBytes] = "2048"
+	env[envAuthCodeTTL] = "2m"
+	env[envAccessTokenTTL] = "10m"
+	env[envRefreshTokenTTL] = "24h"
 
 	got, err := load(mapLookup(env))
 	if err != nil {
@@ -46,25 +68,29 @@ func TestLoadOverrides(t *testing.T) {
 	}
 
 	if got.HTTPAddr != "127.0.0.1:9090" {
-		t.Errorf("HTTPAddr = %q, want %q", got.HTTPAddr, "127.0.0.1:9090")
+		t.Errorf("HTTPAddr = %q, want 127.0.0.1:9090", got.HTTPAddr)
 	}
 	if got.Environment != "production" {
-		t.Errorf("Environment = %q, want %q", got.Environment, "production")
+		t.Errorf("Environment = %q, want production", got.Environment)
 	}
 	if got.ShutdownTimeout != 25*time.Second {
 		t.Errorf("ShutdownTimeout = %s, want 25s", got.ShutdownTimeout)
 	}
-	if got.HTTP.ReadHeaderTimeout != 2*time.Second {
-		t.Errorf("HTTP.ReadHeaderTimeout = %s, want 2s", got.HTTP.ReadHeaderTimeout)
+	if got.HTTP.ReadHeaderTimeout != 2*time.Second || got.HTTP.ReadTimeout != 12*time.Second ||
+		got.HTTP.WriteTimeout != 20*time.Second || got.HTTP.IdleTimeout != 90*time.Second {
+		t.Errorf("HTTP timeouts = %+v, want 2s/12s/20s/90s", got.HTTP)
 	}
-	if got.HTTP.ReadTimeout != 12*time.Second {
-		t.Errorf("HTTP.ReadTimeout = %s, want 12s", got.HTTP.ReadTimeout)
+	if got.DatabaseURL != env[envDatabaseURL] || got.PolicyPath != "configs/test-policy.json" {
+		t.Errorf("store/policy config = %+v", got)
 	}
-	if got.HTTP.WriteTimeout != 20*time.Second {
-		t.Errorf("HTTP.WriteTimeout = %s, want 20s", got.HTTP.WriteTimeout)
+	if got.OAuthIssuer != env[envOAuthIssuer] || got.Audience != env[envAudience] {
+		t.Errorf("issuer/audience = %q/%q", got.OAuthIssuer, got.Audience)
 	}
-	if got.HTTP.IdleTimeout != 90*time.Second {
-		t.Errorf("HTTP.IdleTimeout = %s, want 90s", got.HTTP.IdleTimeout)
+	if got.TraceKeyID != "kms-key-1" || got.UpstreamTimeout != 7*time.Second || got.MaxRequestBytes != 2048 {
+		t.Errorf("trace/upstream config = %+v", got)
+	}
+	if got.AuthCodeTTL != 2*time.Minute || got.AccessTokenTTL != 10*time.Minute || got.RefreshTokenTTL != 24*time.Hour {
+		t.Errorf("token TTLs = %s/%s/%s", got.AuthCodeTTL, got.AccessTokenTTL, got.RefreshTokenTTL)
 	}
 }
 
@@ -76,56 +102,33 @@ func TestLoadInvalidValues(t *testing.T) {
 		env     map[string]string
 		wantErr string
 	}{
-		{
-			name:    "empty HTTP address",
-			env:     map[string]string{envHTTPAddr: "   "},
-			wantErr: "HTTPAddr",
-		},
-		{
-			name:    "HTTP address without port",
-			env:     map[string]string{envHTTPAddr: "localhost"},
-			wantErr: "HTTPAddr",
-		},
-		{
-			name:    "HTTP port out of range",
-			env:     map[string]string{envHTTPAddr: ":70000"},
-			wantErr: "HTTPAddr",
-		},
-		{
-			name:    "HTTP port not numeric",
-			env:     map[string]string{envHTTPAddr: ":http"},
-			wantErr: "HTTPAddr",
-		},
-		{
-			name:    "unsupported environment",
-			env:     map[string]string{envEnvironment: "qa"},
-			wantErr: "environment",
-		},
-		{
-			name:    "zero shutdown timeout",
-			env:     map[string]string{envShutdownTimeout: "0s"},
-			wantErr: envShutdownTimeout,
-		},
-		{
-			name:    "negative read header timeout",
-			env:     map[string]string{envHTTPReadHeader: "-1s"},
-			wantErr: envHTTPReadHeader,
-		},
-		{
-			name:    "malformed read timeout",
-			env:     map[string]string{envHTTPReadTimeout: "15"},
-			wantErr: envHTTPReadTimeout,
-		},
-		{
-			name:    "empty write timeout",
-			env:     map[string]string{envWriteTimeout: ""},
-			wantErr: envWriteTimeout,
-		},
-		{
-			name:    "zero idle timeout",
-			env:     map[string]string{envHTTPIdleTimeout: "0s"},
-			wantErr: envHTTPIdleTimeout,
-		},
+		{name: "empty HTTP address", env: map[string]string{envHTTPAddr: "   "}, wantErr: "HTTPAddr"},
+		{name: "HTTP address without port", env: map[string]string{envHTTPAddr: "localhost"}, wantErr: "HTTPAddr"},
+		{name: "HTTP port out of range", env: map[string]string{envHTTPAddr: ":70000"}, wantErr: "HTTPAddr"},
+		{name: "HTTP port not numeric", env: map[string]string{envHTTPAddr: ":http"}, wantErr: "HTTPAddr"},
+		{name: "unsupported environment", env: map[string]string{envEnvironment: "qa"}, wantErr: "environment"},
+		{name: "zero shutdown timeout", env: map[string]string{envShutdownTimeout: "0s"}, wantErr: envShutdownTimeout},
+		{name: "negative read header timeout", env: map[string]string{envHTTPReadHeader: "-1s"}, wantErr: envHTTPReadHeader},
+		{name: "malformed read timeout", env: map[string]string{envHTTPReadTimeout: "15"}, wantErr: envHTTPReadTimeout},
+		{name: "empty write timeout", env: map[string]string{envWriteTimeout: ""}, wantErr: envWriteTimeout},
+		{name: "zero idle timeout", env: map[string]string{envHTTPIdleTimeout: "0s"}, wantErr: envHTTPIdleTimeout},
+		{name: "empty policy path", env: map[string]string{envPolicyPath: " "}, wantErr: envPolicyPath},
+		{name: "issuer not absolute", env: map[string]string{envOAuthIssuer: "/oauth"}, wantErr: envOAuthIssuer},
+		{name: "issuer unsupported scheme", env: map[string]string{envOAuthIssuer: "ftp://gateway.test"}, wantErr: envOAuthIssuer},
+		{name: "audience with fragment", env: map[string]string{envAudience: "https://gateway.test/mcp#frag"}, wantErr: envAudience},
+		{name: "upstream not http", env: map[string]string{envUpstreamMCPURL: "file:///tmp/mcp"}, wantErr: envUpstreamMCPURL},
+		{name: "upstream timeout malformed", env: map[string]string{envUpstreamTimeout: "soon"}, wantErr: envUpstreamTimeout},
+		{name: "upstream timeout zero", env: map[string]string{envUpstreamTimeout: "0s"}, wantErr: envUpstreamTimeout},
+		{name: "max request bytes malformed", env: map[string]string{envMaxRequestBytes: "many"}, wantErr: envMaxRequestBytes},
+		{name: "max request bytes zero", env: map[string]string{envMaxRequestBytes: "0"}, wantErr: envMaxRequestBytes},
+		{name: "auth code TTL too short", env: map[string]string{envAuthCodeTTL: "500ms"}, wantErr: envAuthCodeTTL},
+		{name: "access token TTL too short", env: map[string]string{envAccessTokenTTL: "500ms"}, wantErr: envAccessTokenTTL},
+		{name: "refresh token TTL too short", env: map[string]string{envRefreshTokenTTL: "500ms"}, wantErr: envRefreshTokenTTL},
+		{name: "trace key ID empty", env: map[string]string{envTraceKeyID: ""}, wantErr: envTraceKeyID},
+		{name: "JWT key wrong base64", env: map[string]string{envJWTPrivateKey: "!!!"}, wantErr: envJWTPrivateKey},
+		{name: "JWT key wrong length", env: map[string]string{envJWTPrivateKey: base64.RawURLEncoding.EncodeToString([]byte("short"))}, wantErr: envJWTPrivateKey},
+		{name: "trace KEK wrong base64", env: map[string]string{envTraceKEK: "!!!"}, wantErr: envTraceKEK},
+		{name: "trace KEK wrong length", env: map[string]string{envTraceKEK: base64.RawURLEncoding.EncodeToString([]byte("short"))}, wantErr: envTraceKEK},
 	}
 
 	for _, test := range tests {
@@ -135,6 +138,39 @@ func TestLoadInvalidValues(t *testing.T) {
 			_, err := load(mapLookup(test.env))
 			if err == nil {
 				t.Fatalf("load() error = nil, want error containing %q", test.wantErr)
+			}
+			if !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("load() error = %q, want it to contain %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadProductionRequirements(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		mutate  func(map[string]string)
+		wantErr string
+	}{
+		{name: "database URL required", mutate: func(env map[string]string) { delete(env, envDatabaseURL) }, wantErr: envDatabaseURL},
+		{name: "JWT key required", mutate: func(env map[string]string) { delete(env, envJWTPrivateKey) }, wantErr: envJWTPrivateKey},
+		{name: "trace KEK required", mutate: func(env map[string]string) { delete(env, envTraceKEK) }, wantErr: envTraceKEK},
+		{name: "upstream required", mutate: func(env map[string]string) { delete(env, envUpstreamMCPURL) }, wantErr: envUpstreamMCPURL},
+		{name: "issuer explicitly configured", mutate: func(env map[string]string) { env[envOAuthIssuer] = defaultOAuthIssuer }, wantErr: envOAuthIssuer},
+		{name: "audience explicitly configured", mutate: func(env map[string]string) { env[envAudience] = defaultAudience }, wantErr: envAudience},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := productionEnv()
+			test.mutate(env)
+			_, err := load(mapLookup(env))
+			if err == nil {
+				t.Fatalf("load() error = nil, want production requirement error for %s", test.wantErr)
 			}
 			if !strings.Contains(err.Error(), test.wantErr) {
 				t.Fatalf("load() error = %q, want it to contain %q", err, test.wantErr)
@@ -171,6 +207,15 @@ func TestLoadReadsProcessEnvironment(t *testing.T) {
 	t.Setenv(envHTTPReadTimeout, "10s")
 	t.Setenv(envWriteTimeout, "30s")
 	t.Setenv(envHTTPIdleTimeout, "45s")
+	t.Setenv(envPolicyPath, "configs/policy.example.json")
+	t.Setenv(envOAuthIssuer, "http://localhost:9091")
+	t.Setenv(envAudience, "http://localhost:9091/mcp")
+	t.Setenv(envUpstreamTimeout, "8s")
+	t.Setenv(envMaxRequestBytes, "4096")
+	t.Setenv(envAuthCodeTTL, "3m")
+	t.Setenv(envAccessTokenTTL, "20m")
+	t.Setenv(envRefreshTokenTTL, "48h")
+	t.Setenv(envTraceKeyID, "test-key")
 
 	got, err := Load()
 	if err != nil {
@@ -181,6 +226,9 @@ func TestLoadReadsProcessEnvironment(t *testing.T) {
 	}
 	if got.ShutdownTimeout != 30*time.Second || got.HTTP.IdleTimeout != 45*time.Second {
 		t.Fatalf("Load() durations = %+v, want parsed environment durations", got)
+	}
+	if got.MaxRequestBytes != 4096 || got.UpstreamTimeout != 8*time.Second {
+		t.Fatalf("Load() limits = %+v, want parsed limits", got)
 	}
 }
 
@@ -201,6 +249,15 @@ func TestValidateReportsAllUnsafeSettings(t *testing.T) {
 		"HTTP.ReadTimeout",
 		"HTTP.WriteTimeout",
 		"HTTP.IdleTimeout",
+		envPolicyPath,
+		envOAuthIssuer,
+		envAudience,
+		envUpstreamTimeout,
+		envMaxRequestBytes,
+		envAuthCodeTTL,
+		envAccessTokenTTL,
+		envRefreshTokenTTL,
+		envTraceKeyID,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate() error = %q, want it to contain %q", err, want)

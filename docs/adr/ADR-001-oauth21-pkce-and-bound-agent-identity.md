@@ -26,7 +26,7 @@ The key risks are:
 - Explicit, cryptographically bound bot/agent identity instead of shared static API keys.
 - Least-privilege OAuth scopes plus per-tool RBAC/ABAC rules evaluated deny-by-default.
 - Short-lived access tokens and single-use, rotating refresh tokens stored only as hashes.
-- Privacy-preserving observability: redact sensitive MCP arguments before forwarding to telemetry or logs.
+- Privacy-preserving observability: redact sensitive MCP arguments before persisting or logging traces (never mutating forwarded tool payloads).
 - Portability from local Docker Compose to Kubernetes/EKS without changing the API contract.
 - Contract-first delivery: OpenAPI 3.1, JSON Schema Draft 2020-12, and automated tests gate implementation.
 
@@ -45,19 +45,27 @@ Chosen option: **Option 3 — OAuth 2.1 authorization code with mandatory PKCE `
 
 - Only the `authorization_code` and `refresh_token` grants are supported. Implicit and resource-owner-password flows are not implemented, not documented as supported, and receive `unsupported_grant_type` if attempted.
 - Every authorization request must include `code_challenge` and `code_challenge_method=S256`. The `plain` challenge method is rejected. `code_challenge` is a 43-character base64url SHA-256 digest; the token endpoint requires the matching `code_verifier` with 43 to 128 unreserved characters.
-- Authorization codes are single-use, short-lived, and bound to the client, redirect URI, resource indicator, and PKCE challenge. A verifier mismatch or replay invalidates the code.
-- Access tokens are short-lived bearer tokens with an explicit issuer, audience/resource indicator, subject, client, scope, and agent ID. Bearer tokens are sent only in the `Authorization` header to `/mcp`.
-- Refresh tokens are high-entropy opaque values. The gateway stores only their SHA-256 hashes, never the raw token. Every refresh rotates the token within a token family; reuse of an already-rotated token invalidates the whole family and its associated access tokens. Revoking a refresh token revokes the family.
+- Authorization codes are single-use, short-lived, and bound to the client, agent, redirect URI, resource indicator, and PKCE challenge. Only the SHA-256 hash of the code is stored. A verifier mismatch or replay fails; replay of a consumed code also revokes its issued token family and emits an encrypted security audit event.
+- Access tokens are short-lived EdDSA (Ed25519) JWTs signed with a fixed `alg=EdDSA`, `typ=JWT` header and claims `iss`, `sub`, `aud`, `exp`, `iat`, `jti`, `scope`, `agent_id`, `sid` (refresh-token family), and `client_id`. Bearer tokens are sent only in the `Authorization` header to `/mcp`.
+- Refresh tokens are high-entropy opaque values. The gateway stores only their SHA-256 hashes, never the raw token. Every refresh rotates the token within a token family; reuse of an already-rotated or revoked token invalidates the whole family and its associated access tokens immediately because the bound-agent middleware requires `sid` to reference an active family. Revoking a refresh token revokes the family; presenting an access token to `/oauth/revoke` locates and revokes its family.
 - Token, revocation, and authorization responses set `Cache-Control: no-store`; token responses also set `Pragma: no-cache`.
 
 ### Bound Agent Identity
 
-- An OAuth access token is bound to a single gateway agent identity. The policy document declares each agent with `id`, `subject` in `agent:<id>` form, allowed OAuth scopes, RBAC roles, and ABAC attributes such as tenant, region, or clearance.
-- The gateway reconciles token `sub` and client binding with the declared agent identity before policy evaluation. Tokens that do not map to exactly one declared agent are denied.
-- Tool access is deny-by-default. The tool policy lists required OAuth scopes and ordered allow/deny rules. The first matching rule wins; missing scopes, unknown tools, or no matching allow rule result in HTTP 403 RFC 9457 Problem Details.
+- An OAuth access token is bound to a single gateway agent identity. Registered clients in `oauth_clients` carry `redirect_uris`, `allowed_audiences`, `allowed_scopes`, and a single bound `agent_id`. The policy document declares each agent with `id`, `subject` in `agent:<id>` form, allowed OAuth scopes, RBAC roles, and ABAC attributes such as tenant, region, or clearance. Agent IDs, subjects, and rule IDs must be unique.
+- The gateway reconciles token `sub` (`agent:<id>`), `agent_id`, token scopes, and active `sid` family with the declared agent identity before policy evaluation. Tokens that do not map to exactly one declared agent, contain scopes outside the agent policy, or reference a revoked family are denied with `401`.
+- `/mcp` enforces a default-deny JSON-RPC method allowlist: only `initialize`, `notifications/initialized`, `ping`, and `tools/list` pass as lifecycle/discovery methods after bearer authentication. `tools/call` goes through full policy evaluation. Unknown or unlisted methods are rejected with `403` and recorded in the encrypted audit log rather than proxied upstream.
+- Tool access is deny-by-default. The tool policy lists required OAuth scopes and allow/deny rules. Every matching rule is evaluated; any matching `deny` overrides `allow`, regardless of declaration order. Missing scopes, unknown tools, missing attributes, or no matching allow rule result in HTTP 403 RFC 9457 Problem Details.
 - Rules combine RBAC role matching with ABAC conditions over `agent.attributes.*` and `arguments.*`. Comparisons support equality, inequality, and set membership, including comparing an agent attribute to a request argument to prevent cross-tenant access.
 - Per-tool rate limits use explicit request and time-window limits scoped either per agent or per tool.
-- Argument redaction rules run before logging, telemetry export, and forwarding. Strategies are `mask`, `hash`, and `remove`.
+- Argument redaction rules and generic PII/secret scrubbing apply to trace and log copies before encryption or logging; forwarded tool arguments and returned tool responses are not mutated. Strategies are `mask`, `hash` (keyed HMAC-SHA256), and `remove`.
+
+### Guardrails, Transport, and Audit
+
+- Requests are bounded with `http.MaxBytesReader`; JSON-RPC requests and upstream responses are strictly validated for version, method/id/params shape, unknown fields, and result/error exclusivity. Invalid envelopes return RFC 9457 Problems, and invalid upstream responses return `502`.
+- Upstream calls use a dedicated `http.Client` whose transport sets `TLSClientConfig.MinVersion = tls.VersionTLS12` for HTTPS, does not follow redirects, and never forwards the client `Authorization` header. Plain `http://` remains supported for local development and `httptest` upstreams.
+- Audit records are envelope-encrypted with a fresh random 256-bit DEK and 12-byte AES-256-GCM nonce per record. AAD is bound to `event_id` + `agent_id` and also passed to the `KeyWrapper` wrapping the DEK. `audit_events` stores only encrypted columns (`wrapped_dek`, `nonce`, `ciphertext`, `key_id`) and metadata, with no plaintext trace column. A PostgreSQL trigger rejects `UPDATE`, `DELETE`, and `TRUNCATE`.
+- Audit trace persistence failures on executed `/mcp` requests fail closed with `500` and no success response. Security audit failures during token replay/revocation are logged while family revocation still completes.
 
 ### Error and Contract Rules
 

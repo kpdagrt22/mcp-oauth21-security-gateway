@@ -1,0 +1,40 @@
+package postgres
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/migrations"
+)
+
+type migrationStep struct {
+	version int
+	name    string
+}
+
+var migrationSteps = []migrationStep{
+	{version: 1, name: "0001_initial_schema"},
+}
+
+func loadMigrationSQL(direction string, version int) (string, error) {
+	for _, step := range migrationSteps {
+		if step.version != version {
+			continue
+		}
+		raw, err := migrations.FS.ReadFile(step.name + "." + direction + ".sql")
+		if err != nil {
+			return "", fmt.Errorf("read migration %s %s: %w", step.name, direction, err)
+		}
+		return string(raw), nil
+	}
+	return "", fmt.Errorf("unknown migration version %d", version)
+}
+
+func sortedMigrationVersions() []int {
+	versions := make([]int, 0, len(migrationSteps))
+	for _, step := range migrationSteps {
+		versions = append(versions, step.version)
+	}
+	sort.Ints(versions)
+	return versions
+}

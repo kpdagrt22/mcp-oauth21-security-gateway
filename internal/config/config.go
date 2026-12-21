@@ -2,9 +2,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -19,6 +21,19 @@ const (
 	envHTTPReadTimeout      = "GATEWAY_HTTP_READ_TIMEOUT"
 	envWriteTimeout         = "GATEWAY_HTTP_WRITE_TIMEOUT"
 	envHTTPIdleTimeout      = "GATEWAY_HTTP_IDLE_TIMEOUT"
+	envDatabaseURL          = "GATEWAY_DATABASE_URL"
+	envPolicyPath           = "GATEWAY_POLICY_PATH"
+	envOAuthIssuer          = "GATEWAY_OAUTH_ISSUER"
+	envAudience             = "GATEWAY_AUDIENCE"
+	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
+	envTraceKEK             = "GATEWAY_TRACE_KEK"
+	envTraceKeyID           = "GATEWAY_TRACE_KEY_ID"
+	envUpstreamMCPURL       = "GATEWAY_UPSTREAM_MCP_URL"
+	envUpstreamTimeout      = "GATEWAY_UPSTREAM_TIMEOUT"
+	envMaxRequestBytes      = "GATEWAY_MAX_REQUEST_BYTES"
+	envAuthCodeTTL          = "GATEWAY_AUTH_CODE_TTL"
+	envAccessTokenTTL       = "GATEWAY_ACCESS_TOKEN_TTL"
+	envRefreshTokenTTL      = "GATEWAY_REFRESH_TOKEN_TTL"
 	defaultHTTPAddr         = ":8080"
 	defaultEnvironment      = "development"
 	defaultShutdownTimeout  = 10 * time.Second
@@ -26,6 +41,15 @@ const (
 	defaultReadBudget       = 15 * time.Second
 	defaultWriteBudget      = 15 * time.Second
 	defaultIdleBudget       = 60 * time.Second
+	defaultPolicyPath       = "configs/policy.example.json"
+	defaultOAuthIssuer      = "http://localhost:8080"
+	defaultAudience         = "http://localhost:8080/mcp"
+	defaultTraceKeyID       = "local-dev-v1"
+	defaultUpstreamTimeout  = 10 * time.Second
+	defaultMaxRequestBytes  = 1 << 20
+	defaultAuthCodeTTL      = 5 * time.Minute
+	defaultAccessTokenTTL   = 15 * time.Minute
+	defaultRefreshTokenTTL  = 30 * 24 * time.Hour
 )
 
 // Config holds the validated runtime settings for the gateway process.
@@ -34,6 +58,20 @@ type Config struct {
 	Environment     string
 	ShutdownTimeout time.Duration
 	HTTP            HTTPConfig
+
+	DatabaseURL     string
+	PolicyPath      string
+	OAuthIssuer     string
+	Audience        string
+	JWTPrivateKey   string
+	TraceKEK        string
+	TraceKeyID      string
+	UpstreamMCPURL  string
+	UpstreamTimeout time.Duration
+	MaxRequestBytes int64
+	AuthCodeTTL     time.Duration
+	AccessTokenTTL  time.Duration
+	RefreshTokenTTL time.Duration
 }
 
 // HTTPConfig holds the HTTP server timeout settings.
@@ -57,6 +95,15 @@ func Defaults() Config {
 			WriteTimeout:      defaultWriteBudget,
 			IdleTimeout:       defaultIdleBudget,
 		},
+		PolicyPath:      defaultPolicyPath,
+		OAuthIssuer:     defaultOAuthIssuer,
+		Audience:        defaultAudience,
+		TraceKeyID:      defaultTraceKeyID,
+		UpstreamTimeout: defaultUpstreamTimeout,
+		MaxRequestBytes: defaultMaxRequestBytes,
+		AuthCodeTTL:     defaultAuthCodeTTL,
+		AccessTokenTTL:  defaultAccessTokenTTL,
+		RefreshTokenTTL: defaultRefreshTokenTTL,
 	}
 }
 
@@ -70,12 +117,21 @@ type lookupFunc func(string) (string, bool)
 func load(lookup lookupFunc) (Config, error) {
 	cfg := Defaults()
 
-	if raw, ok := lookup(envHTTPAddr); ok {
-		cfg.HTTPAddr = strings.TrimSpace(raw)
+	setString := func(name string, target *string) {
+		if raw, ok := lookup(name); ok {
+			*target = strings.TrimSpace(raw)
+		}
 	}
-	if raw, ok := lookup(envEnvironment); ok {
-		cfg.Environment = strings.TrimSpace(raw)
-	}
+	setString(envHTTPAddr, &cfg.HTTPAddr)
+	setString(envEnvironment, &cfg.Environment)
+	setString(envDatabaseURL, &cfg.DatabaseURL)
+	setString(envPolicyPath, &cfg.PolicyPath)
+	setString(envOAuthIssuer, &cfg.OAuthIssuer)
+	setString(envAudience, &cfg.Audience)
+	setString(envJWTPrivateKey, &cfg.JWTPrivateKey)
+	setString(envTraceKEK, &cfg.TraceKEK)
+	setString(envTraceKeyID, &cfg.TraceKeyID)
+	setString(envUpstreamMCPURL, &cfg.UpstreamMCPURL)
 
 	var errs []error
 	cfg.ShutdownTimeout = durationFromLookup(lookup, envShutdownTimeout, cfg.ShutdownTimeout, &errs)
@@ -83,6 +139,11 @@ func load(lookup lookupFunc) (Config, error) {
 	cfg.HTTP.ReadTimeout = durationFromLookup(lookup, envHTTPReadTimeout, cfg.HTTP.ReadTimeout, &errs)
 	cfg.HTTP.WriteTimeout = durationFromLookup(lookup, envWriteTimeout, cfg.HTTP.WriteTimeout, &errs)
 	cfg.HTTP.IdleTimeout = durationFromLookup(lookup, envHTTPIdleTimeout, cfg.HTTP.IdleTimeout, &errs)
+	cfg.UpstreamTimeout = durationFromLookup(lookup, envUpstreamTimeout, cfg.UpstreamTimeout, &errs)
+	cfg.AuthCodeTTL = durationFromLookup(lookup, envAuthCodeTTL, cfg.AuthCodeTTL, &errs)
+	cfg.AccessTokenTTL = durationFromLookup(lookup, envAccessTokenTTL, cfg.AccessTokenTTL, &errs)
+	cfg.RefreshTokenTTL = durationFromLookup(lookup, envRefreshTokenTTL, cfg.RefreshTokenTTL, &errs)
+	cfg.MaxRequestBytes = int64FromLookup(lookup, envMaxRequestBytes, cfg.MaxRequestBytes, &errs)
 
 	if err := cfg.Validate(); err != nil {
 		errs = append(errs, err)
@@ -106,6 +167,24 @@ func durationFromLookup(lookup lookupFunc, name string, fallback time.Duration, 
 	parsed, err := time.ParseDuration(value)
 	if err != nil {
 		*errs = append(*errs, fmt.Errorf("%s must be a valid duration: %w", name, err))
+		return fallback
+	}
+	return parsed
+}
+
+func int64FromLookup(lookup lookupFunc, name string, fallback int64, errs *[]error) int64 {
+	raw, ok := lookup(name)
+	if !ok {
+		return fallback
+	}
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		*errs = append(*errs, fmt.Errorf("%s must not be empty", name))
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s must be an integer: %w", name, err))
 		return fallback
 	}
 	return parsed
@@ -140,6 +219,71 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("%s (HTTP.IdleTimeout) must be greater than zero", envHTTPIdleTimeout))
 	}
 
+	if strings.TrimSpace(c.PolicyPath) == "" {
+		errs = append(errs, fmt.Errorf("%s must not be empty", envPolicyPath))
+	}
+	if err := validateAbsoluteHTTPURL(c.OAuthIssuer); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", envOAuthIssuer, err))
+	}
+	if err := validateAbsoluteHTTPURL(c.Audience); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", envAudience, err))
+	}
+	if c.UpstreamMCPURL != "" {
+		if err := validateAbsoluteHTTPURL(c.UpstreamMCPURL); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", envUpstreamMCPURL, err))
+		}
+	}
+	if c.UpstreamTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("%s must be greater than zero", envUpstreamTimeout))
+	}
+	if c.MaxRequestBytes <= 0 {
+		errs = append(errs, fmt.Errorf("%s must be greater than zero", envMaxRequestBytes))
+	}
+	if c.AuthCodeTTL < time.Second {
+		errs = append(errs, fmt.Errorf("%s must be at least 1s", envAuthCodeTTL))
+	}
+	if c.AccessTokenTTL < time.Second {
+		errs = append(errs, fmt.Errorf("%s must be at least 1s", envAccessTokenTTL))
+	}
+	if c.RefreshTokenTTL < time.Second {
+		errs = append(errs, fmt.Errorf("%s must be at least 1s", envRefreshTokenTTL))
+	}
+	if strings.TrimSpace(c.TraceKeyID) == "" {
+		errs = append(errs, fmt.Errorf("%s must not be empty", envTraceKeyID))
+	}
+
+	if c.JWTPrivateKey != "" {
+		if err := validateBase64Key(c.JWTPrivateKey); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", envJWTPrivateKey, err))
+		}
+	}
+	if c.TraceKEK != "" {
+		if err := validateBase64Key(c.TraceKEK); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", envTraceKEK, err))
+		}
+	}
+
+	if c.Environment == "staging" || c.Environment == "production" {
+		if c.DatabaseURL == "" {
+			errs = append(errs, fmt.Errorf("%s is required in %s", envDatabaseURL, c.Environment))
+		}
+		if c.JWTPrivateKey == "" {
+			errs = append(errs, fmt.Errorf("%s is required in %s", envJWTPrivateKey, c.Environment))
+		}
+		if c.TraceKEK == "" {
+			errs = append(errs, fmt.Errorf("%s is required in %s", envTraceKEK, c.Environment))
+		}
+		if c.UpstreamMCPURL == "" {
+			errs = append(errs, fmt.Errorf("%s is required in %s", envUpstreamMCPURL, c.Environment))
+		}
+		if c.OAuthIssuer == defaultOAuthIssuer {
+			errs = append(errs, fmt.Errorf("%s must be explicitly configured in %s", envOAuthIssuer, c.Environment))
+		}
+		if c.Audience == defaultAudience {
+			errs = append(errs, fmt.Errorf("%s must be explicitly configured in %s", envAudience, c.Environment))
+		}
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -154,6 +298,37 @@ func validateHTTPAddr(addr string) error {
 	portNumber, err := strconv.Atoi(port)
 	if err != nil || portNumber < 1 || portNumber > 65535 {
 		return fmt.Errorf("port %q must be an integer between 1 and 65535", port)
+	}
+	return nil
+}
+
+func validateAbsoluteHTTPURL(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return errors.New("must not be empty")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("must be a valid URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return errors.New("must use http or https scheme")
+	}
+	if parsed.Host == "" {
+		return errors.New("must include a host")
+	}
+	if parsed.Fragment != "" {
+		return errors.New("must not include a fragment")
+	}
+	return nil
+}
+
+func validateBase64Key(raw string) error {
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return errors.New("must be unpadded base64url")
+	}
+	if len(decoded) != 32 {
+		return errors.New("must decode to exactly 32 bytes")
 	}
 	return nil
 }

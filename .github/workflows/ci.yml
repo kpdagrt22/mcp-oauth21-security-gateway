@@ -21,6 +21,20 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: mcp_gateway_dev
+          POSTGRES_USER: mcp_gateway_dev
+          POSTGRES_PASSWORD: localdevpassword
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mcp_gateway_dev -d mcp_gateway_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +69,8 @@ jobs:
         run: go vet ./...
 
       - name: Run tests with race detector and coverage
+        env:
+          GATEWAY_TEST_DATABASE_URL: postgres://mcp_gateway_dev:localdevpassword@127.0.0.1:5432/mcp_gateway_dev?sslmode=disable
         run: go test -race -cover ./...
 
       - name: Run golangci-lint

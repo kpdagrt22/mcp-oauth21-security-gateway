@@ -3,15 +3,32 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/server"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/postgres"
 )
+
+const startupTimeout = 30 * time.Second
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
@@ -33,17 +50,190 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	policyEngine, err := policy.LoadFile(cfg.PolicyPath)
+	if err != nil {
+		return fmt.Errorf("load policy: %w", err)
+	}
+
+	startupCtx, cancelStartup := context.WithTimeout(ctx, startupTimeout)
+	defer cancelStartup()
+
+	persistence, err := openStore(startupCtx, cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer persistence.Close()
+
+	jwtSeed, err := resolveJWTSeed(cfg, logger)
+	if err != nil {
+		return err
+	}
+	jwtManager, err := oauth.NewJWTManager(cfg.OAuthIssuer, jwtSeed)
+	if err != nil {
+		return fmt.Errorf("initialize JWT manager: %w", err)
+	}
+
+	traceKEK, err := resolveTraceKEK(cfg, logger)
+	if err != nil {
+		return err
+	}
+	keyWrapper, err := envelope.NewAESGCMKeyWrapper(cfg.TraceKeyID, traceKEK)
+	if err != nil {
+		return fmt.Errorf("initialize trace key wrapper: %w", err)
+	}
+	encryptor, err := envelope.NewEncryptor(keyWrapper)
+	if err != nil {
+		return fmt.Errorf("initialize trace encryptor: %w", err)
+	}
+	auditRecorder, err := audit.NewRecorder(persistence, encryptor)
+	if err != nil {
+		return fmt.Errorf("initialize audit recorder: %w", err)
+	}
+
+	redactionKey := sha256.Sum256(append([]byte("mcp-oauth21-gateway:redaction-key:v1\x00"), traceKEK...))
+	redactor, err := guardrails.NewRedactor(redactionKey[:])
+	if err != nil {
+		return fmt.Errorf("initialize redactor: %w", err)
+	}
+	decoder, err := guardrails.NewJSONRPCDecoder(cfg.MaxRequestBytes)
+	if err != nil {
+		return fmt.Errorf("initialize JSON-RPC decoder: %w", err)
+	}
+
+	oauthService, err := oauth.NewService(oauth.ServiceConfig{
+		Issuer:          cfg.OAuthIssuer,
+		Audience:        cfg.Audience,
+		AccessTokenTTL:  cfg.AccessTokenTTL,
+		RefreshTokenTTL: cfg.RefreshTokenTTL,
+		AuthCodeTTL:     cfg.AuthCodeTTL,
+	}, oauth.ServiceDependencies{
+		Store:   persistence,
+		Agents:  policyEngine,
+		JWT:     jwtManager,
+		Auditor: auditRecorder,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("initialize OAuth service: %w", err)
+	}
+	oauthHandler, err := oauth.NewHandler(oauthService)
+	if err != nil {
+		return fmt.Errorf("initialize OAuth handler: %w", err)
+	}
+
+	authenticator, err := policy.NewAuthenticator(policyEngine, jwtManager, persistence, cfg.Audience)
+	if err != nil {
+		return fmt.Errorf("initialize authenticator: %w", err)
+	}
+
+	var upstreamURL *url.URL
+	if cfg.UpstreamMCPURL != "" {
+		parsed, parseErr := url.Parse(cfg.UpstreamMCPURL)
+		if parseErr != nil {
+			return fmt.Errorf("parse upstream MCP URL: %w", parseErr)
+		}
+		upstreamURL = parsed
+	}
+
+	deps := server.Dependencies{
+		OAuth:          oauthHandler,
+		Policy:         policyEngine,
+		Auth:           authenticator,
+		Decoder:        decoder,
+		Limiter:        guardrails.NewLimiter(),
+		Redactor:       redactor,
+		Audit:          auditRecorder,
+		Store:          persistence,
+		UpstreamURL:    upstreamURL,
+		UpstreamClient: server.NewUpstreamHTTPClient(cfg.UpstreamTimeout),
+	}
+	srv := server.New(cfg, logger, deps)
+
 	logger.Info(
 		"starting MCP OAuth 2.1 security gateway",
 		"environment", cfg.Environment,
 		"address", cfg.HTTPAddr,
+		"oauth_issuer", cfg.OAuthIssuer,
+		"audience", cfg.Audience,
+		"store", storeKind(cfg),
+		"upstream_configured", upstreamURL != nil,
 	)
 
-	srv := server.New(cfg, logger)
 	if err := srv.ListenAndServe(ctx); err != nil {
 		return fmt.Errorf("run HTTP server: %w", err)
 	}
 
 	logger.Info("gateway stopped cleanly")
 	return nil
+}
+
+func openStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (store.Store, error) {
+	if cfg.DatabaseURL == "" {
+		logger.Warn("using in-memory store; data is lost on restart")
+		return memory.New(), nil
+	}
+	pgStore, err := postgres.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open PostgreSQL store: %w", err)
+	}
+	if err := pgStore.MigrateUp(ctx); err != nil {
+		pgStore.Close()
+		return nil, fmt.Errorf("apply database migrations: %w", err)
+	}
+	return pgStore, nil
+}
+
+func storeKind(cfg config.Config) string {
+	if cfg.DatabaseURL == "" {
+		return "memory"
+	}
+	return "postgres"
+}
+
+func resolveJWTSeed(cfg config.Config, logger *slog.Logger) ([]byte, error) {
+	if cfg.JWTPrivateKey != "" {
+		seed, err := decodeBase64Key(cfg.JWTPrivateKey)
+		if err != nil {
+			return nil, fmt.Errorf("decode JWT private key: %w", err)
+		}
+		if len(seed) != ed25519.SeedSize {
+			return nil, fmt.Errorf("JWT private key must decode to %d bytes", ed25519.SeedSize)
+		}
+		return seed, nil
+	}
+	if cfg.Environment != "development" && cfg.Environment != "test" {
+		return nil, errors.New("JWT private key is required outside development and test")
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, fmt.Errorf("generate ephemeral JWT seed: %w", err)
+	}
+	logger.Warn("using ephemeral Ed25519 signing key; configure GATEWAY_JWT_PRIVATE_KEY for stable tokens")
+	return seed, nil
+}
+
+func resolveTraceKEK(cfg config.Config, logger *slog.Logger) ([]byte, error) {
+	if cfg.TraceKEK != "" {
+		kek, err := decodeBase64Key(cfg.TraceKEK)
+		if err != nil {
+			return nil, fmt.Errorf("decode trace KEK: %w", err)
+		}
+		if len(kek) != envelope.DEKSize {
+			return nil, fmt.Errorf("trace KEK must decode to %d bytes", envelope.DEKSize)
+		}
+		return kek, nil
+	}
+	if cfg.Environment != "development" && cfg.Environment != "test" {
+		return nil, errors.New("trace KEK is required outside development and test")
+	}
+	kek := make([]byte, envelope.DEKSize)
+	if _, err := rand.Read(kek); err != nil {
+		return nil, fmt.Errorf("generate ephemeral trace KEK: %w", err)
+	}
+	logger.Warn("using ephemeral trace KEK; configure GATEWAY_TRACE_KEK for durable audit decryption")
+	return kek, nil
+}
+
+func decodeBase64Key(raw string) ([]byte, error) {
+	return base64.RawURLEncoding.DecodeString(raw)
 }

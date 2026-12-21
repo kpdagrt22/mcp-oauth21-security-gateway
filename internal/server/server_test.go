@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 )
 
 func discardLogger() *slog.Logger {
@@ -32,7 +34,7 @@ func TestNewConfiguresHTTPServer(t *testing.T) {
 		IdleTimeout:       4 * time.Second,
 	}
 
-	srv := New(cfg, discardLogger())
+	srv := New(cfg, discardLogger(), Dependencies{})
 
 	if srv.httpServer.Addr != cfg.HTTPAddr {
 		t.Errorf("http.Server.Addr = %q, want %q", srv.httpServer.Addr, cfg.HTTPAddr)
@@ -111,7 +113,7 @@ func TestOperationalEndpoints(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := New(config.Defaults(), discardLogger())
+			srv := New(config.Defaults(), discardLogger(), Dependencies{})
 			req := httptest.NewRequest(test.method, test.path, nil)
 			rec := httptest.NewRecorder()
 
@@ -157,7 +159,7 @@ func TestServeGracefulShutdown(t *testing.T) {
 	}
 
 	url := "http://" + listener.Addr().String() + "/healthz"
-	srv := New(config.Defaults(), discardLogger())
+	srv := New(config.Defaults(), discardLogger(), Dependencies{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -207,9 +209,50 @@ func TestServeGracefulShutdown(t *testing.T) {
 func TestServeRejectsNilListener(t *testing.T) {
 	t.Parallel()
 
-	srv := New(config.Defaults(), discardLogger())
+	srv := New(config.Defaults(), discardLogger(), Dependencies{})
 	if err := srv.Serve(context.Background(), nil); err == nil {
 		t.Fatal("Serve() error = nil, want error for nil listener")
+	}
+}
+
+type pingStore struct {
+	store.Store
+	err error
+}
+
+func (p *pingStore) Ping(context.Context) error {
+	return p.err
+}
+
+func TestReadinessChecksStore(t *testing.T) {
+	t.Parallel()
+
+	srv := New(config.Defaults(), discardLogger(), Dependencies{Store: &pingStore{}})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ready status = %d, want 200", rec.Code)
+	}
+	var ready readinessPayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &ready); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if ready.Status != "ready" || ready.Checks["store"] != "ok" {
+		t.Fatalf("ready payload = %+v", ready)
+	}
+
+	down := New(config.Defaults(), discardLogger(), Dependencies{Store: &pingStore{err: errors.New("db down")}})
+	rec = httptest.NewRecorder()
+	down.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("not-ready status = %d, want 503", rec.Code)
+	}
+	ready = readinessPayload{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ready); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if ready.Status != "not_ready" || ready.Checks["store"] != "unavailable" {
+		t.Fatalf("not-ready payload = %+v", ready)
 	}
 }
 
@@ -228,7 +271,7 @@ func TestListenAndServeReportsBindError(t *testing.T) {
 
 	cfg := config.Defaults()
 	cfg.HTTPAddr = occupied.Addr().String()
-	srv := New(cfg, discardLogger())
+	srv := New(cfg, discardLogger(), Dependencies{})
 
 	err = srv.ListenAndServe(context.Background())
 	if err == nil {

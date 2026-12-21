@@ -17,6 +17,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 WORKDIR /app
 COPY --from=build /out/gateway /app/gateway
+COPY --from=build /src/configs/policy.example.json /app/configs/policy.example.json
 
 USER 65532:65532
 EXPOSE 8080
