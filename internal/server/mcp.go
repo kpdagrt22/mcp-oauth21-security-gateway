@@ -11,7 +11,12 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/problem"
 )
@@ -55,13 +60,20 @@ func NewUpstreamHTTPClient(timeout time.Duration) *http.Client {
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	principal, ok := policy.PrincipalFromContext(r.Context())
 	if !ok {
+		s.deps.Telemetry.MCPDecision("deny")
 		w.Header().Set("WWW-Authenticate", `Bearer realm="mcp-gateway", error="invalid_token"`)
 		problem.WriteStatus(w, http.StatusUnauthorized, "invalid_token", "Unauthorized", "A valid bound-agent bearer token is required.")
 		return
 	}
 
+	ctx, span := s.deps.Telemetry.Start(r.Context(), "mcp.dispatch", trace.SpanKindInternal)
+	defer span.End()
+	r = r.WithContext(ctx)
+
 	request, err := s.deps.Decoder.DecodeRequest(w, r)
 	if err != nil {
+		s.deps.Telemetry.MCPDecision("invalid_request")
+		span.SetAttributes(attribute.String("mcp.outcome", "invalid_request"))
 		if errors.Is(err, guardrails.ErrBodyTooLarge) {
 			problem.WriteStatus(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "The request body exceeds the configured limit.")
 			return
@@ -69,16 +81,21 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		problem.WriteStatus(w, http.StatusBadRequest, "invalid_jsonrpc", "Bad Request", "The request body is not a valid JSON-RPC 2.0 request.")
 		return
 	}
+	span.SetAttributes(attribute.String("mcp.method", methodLabel(request.Method)))
 
 	if request.Method == "tools/call" {
 		s.handleToolCall(w, r, request, principal)
 		return
 	}
 	if _, allowed := allowedLifecycleMethods[request.Method]; allowed {
+		s.deps.Telemetry.MCPDecision("allow")
+		span.SetAttributes(attribute.String("mcp.outcome", "allow"))
 		s.forwardMCP(w, r, request, principal, "", nil)
 		return
 	}
 
+	s.deps.Telemetry.MCPDecision("method_denied")
+	span.SetAttributes(attribute.String("mcp.outcome", "method_denied"))
 	s.recordAuditBestEffort(r.Context(), "mcp.method.denied", principal.Agent.ID, map[string]any{
 		"method":  request.Method,
 		"outcome": "denied",
@@ -91,12 +108,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal) {
 	toolName, arguments, err := request.ToolCall()
 	if err != nil {
+		s.deps.Telemetry.MCPDecision("invalid_request")
 		problem.WriteStatus(w, http.StatusBadRequest, "invalid_jsonrpc", "Bad Request", "tools/call requires a non-empty params.name and object params.arguments.")
 		return
 	}
 
-	decision := s.deps.Policy.Authorize(principal.Agent.ID, principal.Claims.Scopes(), toolName, arguments)
+	decision := s.deps.Policy.AuthorizeWithContext(r.Context(), principal.Agent.ID, principal.Claims.Scopes(), toolName, arguments)
 	if !decision.Allowed {
+		s.deps.Telemetry.MCPDecision("deny")
 		s.recordAuditBestEffort(r.Context(), "mcp.tool.denied", principal.Agent.ID, map[string]any{
 			"method":    request.Method,
 			"tool":      toolName,
@@ -111,6 +130,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 
 	toolPolicy, ok := s.deps.Policy.Tool(toolName)
 	if !ok {
+		s.deps.Telemetry.MCPDecision("deny")
 		problem.WriteStatus(w, http.StatusForbidden, "tool_denied", "Forbidden", "The requested tool call is not permitted by policy.")
 		return
 	}
@@ -123,6 +143,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 				retrySeconds = 1
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
+			s.deps.Telemetry.MCPDecision("rate_limited")
 			s.recordAuditBestEffort(r.Context(), "mcp.tool.rate_limited", principal.Agent.ID, map[string]any{
 				"method":              request.Method,
 				"tool":                toolName,
@@ -135,22 +156,46 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		}
 	}
 
+	s.deps.Telemetry.MCPDecision("allow")
 	s.forwardMCP(w, r, request, principal, toolName, arguments)
 }
 
 func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {
 	if s.deps.UpstreamURL == nil || s.deps.UpstreamClient == nil {
+		s.deps.Telemetry.MCPDecision("upstream_error")
 		problem.WriteStatus(w, http.StatusServiceUnavailable, "upstream_unavailable", "Service Unavailable", "No upstream MCP server is configured.")
 		return
 	}
 
 	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.deps.UpstreamURL.String(), bytes.NewReader(request.Raw))
 	if err != nil {
+		s.deps.Telemetry.MCPDecision("upstream_error")
 		problem.WriteStatus(w, http.StatusInternalServerError, "upstream_request_failed", "Internal Server Error", "The upstream request could not be created.")
 		return
 	}
 	upstreamReq.Header.Set("Content-Type", "application/json")
 	upstreamReq.Header.Set("Accept", "application/json")
+
+	ctx, span := s.deps.Telemetry.Start(r.Context(), "mcp.upstream.request", trace.SpanKindClient,
+		attribute.String("server.address", s.deps.UpstreamURL.Hostname()),
+		attribute.String("url.scheme", s.deps.UpstreamURL.Scheme),
+		attribute.String("http.request.method", http.MethodPost),
+	)
+	outcome := "success"
+	statusCode := 0
+	defer func() {
+		span.SetAttributes(attribute.String("mcp.upstream.outcome", outcome))
+		if statusCode != 0 {
+			span.SetAttributes(attribute.Int("http.response.status_code", statusCode))
+		}
+		if outcome != "success" {
+			span.SetStatus(codes.Error, outcome)
+		}
+		span.End()
+	}()
+
+	upstreamReq = upstreamReq.WithContext(ctx)
+	observability.InjectTraceContext(ctx, upstreamReq.Header)
 
 	// The upstream URL is operator configuration validated at startup, never
 	// user-controlled input; the request body is the only forwarded request data.
@@ -159,13 +204,16 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		status := http.StatusBadGateway
 		code := "upstream_error"
 		title := "Bad Gateway"
+		outcome = "error"
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
 			code = "upstream_timeout"
 			title = "Gateway Timeout"
+			outcome = "timeout"
 		}
-		s.logger.Warn("upstream MCP request failed", "agent_id", principal.Agent.ID, "method", request.Method, "error", err)
-		s.recordAuditBestEffort(r.Context(), "mcp.upstream.error", principal.Agent.ID, map[string]any{
+		s.deps.Telemetry.MCPDecision("upstream_error")
+		s.logger.WarnContext(ctx, "upstream MCP request failed", "agent_id", principal.Agent.ID, "method", request.Method, "error", err)
+		s.recordAuditBestEffort(ctx, "mcp.upstream.error", principal.Agent.ID, map[string]any{
 			"method":  request.Method,
 			"tool":    toolName,
 			"outcome": "upstream_error",
@@ -174,24 +222,31 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		problem.WriteStatus(w, status, code, title, "The upstream MCP server could not be reached.")
 		return
 	}
+	statusCode = resp.StatusCode
 
 	limit := s.deps.Decoder.MaxBytes()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	closeErr := resp.Body.Close()
 	if readErr != nil {
-		s.logger.Warn("failed to read upstream MCP response", "agent_id", principal.Agent.ID, "error", readErr)
+		outcome = "read_error"
+		s.deps.Telemetry.MCPDecision("upstream_error")
+		s.logger.WarnContext(ctx, "failed to read upstream MCP response", "agent_id", principal.Agent.ID, "error", readErr)
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an unreadable response.")
 		return
 	}
 	if closeErr != nil {
-		s.logger.Warn("failed to close upstream MCP response body", "agent_id", principal.Agent.ID, "error", closeErr)
+		s.logger.WarnContext(ctx, "failed to close upstream MCP response body", "agent_id", principal.Agent.ID, "error", closeErr)
 	}
 	if int64(len(body)) > limit {
+		outcome = "response_too_large"
+		s.deps.Telemetry.MCPDecision("upstream_error")
 		problem.WriteStatus(w, http.StatusBadGateway, "upstream_response_too_large", "Bad Gateway", "The upstream MCP response exceeds the configured limit.")
 		return
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		s.recordAuditBestEffort(r.Context(), "mcp.upstream.error", principal.Agent.ID, map[string]any{
+		outcome = "http_error"
+		s.deps.Telemetry.MCPDecision("upstream_error")
+		s.recordAuditBestEffort(ctx, "mcp.upstream.error", principal.Agent.ID, map[string]any{
 			"method":          request.Method,
 			"tool":            toolName,
 			"outcome":         "upstream_error",
@@ -207,7 +262,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		if toolName != "" {
 			eventType = "mcp.tool.accepted"
 		}
-		if err := s.deps.Audit.Record(r.Context(), eventType, principal.Agent.ID, map[string]any{
+		if err := s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, map[string]any{
 			"method":   request.Method,
 			"tool":     toolName,
 			"outcome":  "accepted",
@@ -215,7 +270,8 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 			"request":  s.requestTrace(request, toolName, arguments),
 			"response": nil,
 		}); err != nil {
-			s.logger.Error("failed to persist audit event", "event_type", eventType, "error", err)
+			outcome = "audit_failed"
+			s.logger.ErrorContext(ctx, "failed to persist audit event", "event_type", eventType, "error", err)
 			problem.WriteStatus(w, http.StatusInternalServerError, "audit_failed", "Internal Server Error", "The request could not be audited.")
 			return
 		}
@@ -225,12 +281,16 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	}
 
 	if err := guardrails.ValidateRPCResponse(body, request.ID); err != nil {
-		s.logger.Warn("upstream returned invalid JSON-RPC response", "agent_id", principal.Agent.ID, "error", err)
+		outcome = "invalid_response"
+		s.deps.Telemetry.MCPDecision("upstream_error")
+		s.logger.WarnContext(ctx, "upstream returned invalid JSON-RPC response", "agent_id", principal.Agent.ID, "error", err)
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid JSON-RPC response.")
 		return
 	}
 	responseValue, err := guardrails.DecodeJSONValue(body)
 	if err != nil {
+		outcome = "invalid_response"
+		s.deps.Telemetry.MCPDecision("upstream_error")
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid JSON-RPC response.")
 		return
 	}
@@ -239,7 +299,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	if toolName != "" {
 		eventType = "mcp.tool.completed"
 	}
-	if err := s.deps.Audit.Record(r.Context(), eventType, principal.Agent.ID, map[string]any{
+	if err := s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, map[string]any{
 		"method":   request.Method,
 		"tool":     toolName,
 		"outcome":  "allowed",
@@ -247,7 +307,8 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		"request":  s.requestTrace(request, toolName, arguments),
 		"response": s.deps.Redactor.Scrub(responseValue),
 	}); err != nil {
-		s.logger.Error("failed to persist audit event", "event_type", eventType, "error", err)
+		outcome = "audit_failed"
+		s.logger.ErrorContext(ctx, "failed to persist audit event", "event_type", eventType, "error", err)
 		problem.WriteStatus(w, http.StatusInternalServerError, "audit_failed", "Internal Server Error", "The request could not be audited.")
 		return
 	}
@@ -257,26 +318,36 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(body); err != nil {
-		s.logger.Warn("failed to write upstream response", "agent_id", principal.Agent.ID, "error", err)
+		s.logger.WarnContext(ctx, "failed to write upstream response", "agent_id", principal.Agent.ID, "error", err)
 	}
 }
 
+func methodLabel(method string) string {
+	if _, ok := allowedLifecycleMethods[method]; ok {
+		return method
+	}
+	if method == "tools/call" {
+		return "tools/call"
+	}
+	return "other"
+}
+
 func (s *Server) requestTrace(request *guardrails.RPCRequest, toolName string, arguments map[string]any) map[string]any {
-	trace := map[string]any{
+	traceData := map[string]any{
 		"method": request.Method,
 	}
 	if len(request.ID) > 0 {
 		if idValue, err := guardrails.DecodeJSONValue(request.ID); err == nil {
-			trace["id"] = idValue
+			traceData["id"] = idValue
 		}
 	}
 	if toolName != "" {
-		trace["tool"] = toolName
-		trace["arguments"] = s.redactedArguments(toolName, arguments)
+		traceData["tool"] = toolName
+		traceData["arguments"] = s.redactedArguments(toolName, arguments)
 	} else {
-		trace["params"] = s.deps.Redactor.Scrub(request.Params)
+		traceData["params"] = s.deps.Redactor.Scrub(request.Params)
 	}
-	return trace
+	return traceData
 }
 
 func (s *Server) redactedArguments(toolName string, arguments map[string]any) map[string]any {
@@ -289,8 +360,8 @@ func (s *Server) redactedArguments(toolName string, arguments map[string]any) ma
 	return s.deps.Redactor.RedactArguments(arguments, rules)
 }
 
-func (s *Server) recordAuditBestEffort(ctx context.Context, eventType, agentID string, trace map[string]any) {
-	if err := s.deps.Audit.Record(ctx, eventType, agentID, trace); err != nil {
-		s.logger.Error("failed to record security audit event", "event_type", eventType, "error", err)
+func (s *Server) recordAuditBestEffort(ctx context.Context, eventType, agentID string, traceData map[string]any) {
+	if err := s.deps.Audit.Record(ctx, eventType, agentID, traceData); err != nil {
+		s.logger.ErrorContext(ctx, "failed to record security audit event", "event_type", eventType, "error", err)
 	}
 }

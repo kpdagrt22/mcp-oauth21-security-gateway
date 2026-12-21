@@ -30,7 +30,7 @@ Please redact credentials, OAuth tokens, authorization codes, refresh tokens, da
 
 ## Scope
 
-**In scope:** Go source code, HTTP handlers, OAuth 2.1 / PKCE flows, token and session handling, MCP JSON-RPC proxying, tool policy enforcement, Docker/Compose configuration, CI workflows, and documentation maintained in this repository.
+**In scope:** Go source code, HTTP handlers, OAuth 2.1 / PKCE flows, token and session handling, MCP JSON-RPC proxying, tool policy enforcement, OpenTelemetry tracing and Prometheus metrics, Terraform deployment configuration under `deploy/terraform/`, Docker/Compose configuration, CI workflows, and documentation maintained in this repository.
 
 **Out of scope:** Vulnerabilities in GitHub, Docker, PostgreSQL, or other third-party services; findings requiring compromised credentials or prior host access; social engineering; and denial-of-service testing against real deployments.
 

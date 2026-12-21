@@ -10,7 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 )
 
@@ -26,35 +31,57 @@ type plaintextRecord struct {
 type Recorder struct {
 	store     store.AuditStore
 	encryptor *envelope.Encryptor
+	telemetry *observability.Telemetry
 	now       func() time.Time
 	newID     func() (string, error)
 }
 
+// RecorderOption customizes a Recorder.
+type RecorderOption func(*Recorder)
+
+// WithTelemetry attaches tracing and metrics instrumentation.
+func WithTelemetry(telemetry *observability.Telemetry) RecorderOption {
+	return func(r *Recorder) {
+		r.telemetry = telemetry
+	}
+}
+
 // NewRecorder creates an audit recorder backed by an encrypted envelope and an
 // append-only audit store.
-func NewRecorder(auditStore store.AuditStore, encryptor *envelope.Encryptor) (*Recorder, error) {
+func NewRecorder(auditStore store.AuditStore, encryptor *envelope.Encryptor, opts ...RecorderOption) (*Recorder, error) {
 	if auditStore == nil {
 		return nil, errors.New("audit: store is required")
 	}
 	if encryptor == nil {
 		return nil, errors.New("audit: encryptor is required")
 	}
-	return &Recorder{
+	recorder := &Recorder{
 		store:     auditStore,
 		encryptor: encryptor,
 		now:       time.Now,
 		newID:     store.NewID,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(recorder)
+		}
+	}
+	return recorder, nil
 }
 
 // Record serializes and encrypts a trace event, then appends it to the store.
 // Callers must redact sensitive fields before calling Record.
-func (r *Recorder) Record(ctx context.Context, eventType, agentID string, trace any) error {
+func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceValue any) error {
+	ctx, span := r.telemetry.Start(ctx, "audit.record", trace.SpanKindInternal,
+		attribute.String("audit.event_type", eventType),
+	)
+	defer span.End()
+
 	if strings.TrimSpace(eventType) == "" {
-		return errors.New("audit: event type is required")
+		return recordAuditError(span, errors.New("audit: event type is required"))
 	}
 	if strings.TrimSpace(agentID) == "" {
-		return errors.New("audit: agent ID is required")
+		return recordAuditError(span, errors.New("audit: agent ID is required"))
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -62,7 +89,7 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, trace 
 
 	eventID, err := r.newID()
 	if err != nil {
-		return fmt.Errorf("audit: generate event ID: %w", err)
+		return recordAuditError(span, fmt.Errorf("audit: generate event ID: %w", err))
 	}
 	occurredAt := r.now().UTC()
 	payload, err := json.Marshal(plaintextRecord{
@@ -70,16 +97,22 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, trace 
 		EventType:  eventType,
 		AgentID:    agentID,
 		OccurredAt: occurredAt,
-		Trace:      trace,
+		Trace:      traceValue,
 	})
 	if err != nil {
-		return fmt.Errorf("audit: marshal trace: %w", err)
+		return recordAuditError(span, fmt.Errorf("audit: marshal trace: %w", err))
 	}
 
-	encrypted, err := r.encryptor.Encrypt(ctx, payload, eventID, agentID)
+	encryptCtx, encryptSpan := r.telemetry.Start(ctx, "audit.encrypt", trace.SpanKindInternal)
+	encrypted, err := r.encryptor.Encrypt(encryptCtx, payload, eventID, agentID)
 	if err != nil {
-		return fmt.Errorf("audit: encrypt trace: %w", err)
+		encryptSpan.SetStatus(codes.Error, "encrypt error")
+		encryptSpan.End()
+		r.telemetry.AuditOperation("encrypt", "error")
+		return recordAuditError(span, fmt.Errorf("audit: encrypt trace: %w", err))
 	}
+	encryptSpan.End()
+	r.telemetry.AuditOperation("encrypt", "success")
 
 	event := store.AuditEvent{
 		EventID:    eventID,
@@ -91,10 +124,23 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, trace 
 		Nonce:      encrypted.Nonce,
 		Ciphertext: encrypted.Ciphertext,
 	}
-	if err := r.store.AppendAuditEvent(ctx, event); err != nil {
-		return fmt.Errorf("audit: append event: %w", err)
+	persistCtx, persistSpan := r.telemetry.Start(ctx, "audit.persist", trace.SpanKindInternal)
+	if err := r.store.AppendAuditEvent(persistCtx, event); err != nil {
+		persistSpan.SetStatus(codes.Error, "persist error")
+		persistSpan.End()
+		r.telemetry.AuditOperation("persist", "error")
+		return recordAuditError(span, fmt.Errorf("audit: append event: %w", err))
 	}
+	persistSpan.End()
+	r.telemetry.AuditOperation("persist", "success")
+	span.SetAttributes(attribute.String("audit.outcome", "success"))
 	return nil
+}
+
+func recordAuditError(span trace.Span, err error) error {
+	span.SetStatus(codes.Error, "audit error")
+	span.SetAttributes(attribute.String("audit.outcome", "error"))
+	return err
 }
 
 // Decrypt authenticates and decrypts a persisted audit event.

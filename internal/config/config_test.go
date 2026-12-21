@@ -49,6 +49,9 @@ func TestLoadOverrides(t *testing.T) {
 
 	env := productionEnv()
 	env[envHTTPAddr] = " 127.0.0.1:9090 "
+	env[envMetricsAddr] = " 127.0.0.1:9100 "
+	env[envOTELEndpoint] = " https://collector.example.test:4318 "
+	env[envOTELServiceName] = " gateway-test "
 	env[envShutdownTimeout] = "25s"
 	env[envHTTPReadHeader] = "2s"
 	env[envHTTPReadTimeout] = "12s"
@@ -69,6 +72,9 @@ func TestLoadOverrides(t *testing.T) {
 
 	if got.HTTPAddr != "127.0.0.1:9090" {
 		t.Errorf("HTTPAddr = %q, want 127.0.0.1:9090", got.HTTPAddr)
+	}
+	if got.MetricsAddr != "127.0.0.1:9100" || got.OTELEndpoint != "https://collector.example.test:4318" || got.OTELServiceName != "gateway-test" {
+		t.Errorf("observability config = %+v", got)
 	}
 	if got.Environment != "production" {
 		t.Errorf("Environment = %q, want production", got.Environment)
@@ -112,6 +118,11 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "malformed read timeout", env: map[string]string{envHTTPReadTimeout: "15"}, wantErr: envHTTPReadTimeout},
 		{name: "empty write timeout", env: map[string]string{envWriteTimeout: ""}, wantErr: envWriteTimeout},
 		{name: "zero idle timeout", env: map[string]string{envHTTPIdleTimeout: "0s"}, wantErr: envHTTPIdleTimeout},
+		{name: "metrics address invalid", env: map[string]string{envMetricsAddr: "invalid"}, wantErr: envMetricsAddr},
+		{name: "metrics address equals HTTP address", env: map[string]string{envHTTPAddr: ":8080", envMetricsAddr: ":8080"}, wantErr: envMetricsAddr},
+		{name: "OTLP endpoint invalid", env: map[string]string{envOTELEndpoint: "collector:4318"}, wantErr: envOTELEndpoint},
+		{name: "OTLP endpoint unsupported scheme", env: map[string]string{envOTELEndpoint: "grpc://collector:4317"}, wantErr: envOTELEndpoint},
+		{name: "OTel service name empty", env: map[string]string{envOTELServiceName: " "}, wantErr: envOTELServiceName},
 		{name: "empty policy path", env: map[string]string{envPolicyPath: " "}, wantErr: envPolicyPath},
 		{name: "issuer not absolute", env: map[string]string{envOAuthIssuer: "/oauth"}, wantErr: envOAuthIssuer},
 		{name: "issuer unsupported scheme", env: map[string]string{envOAuthIssuer: "ftp://gateway.test"}, wantErr: envOAuthIssuer},
@@ -201,6 +212,9 @@ func TestLoadJoinsMultipleErrors(t *testing.T) {
 
 func TestLoadReadsProcessEnvironment(t *testing.T) {
 	t.Setenv(envHTTPAddr, "127.0.0.1:9091")
+	t.Setenv(envMetricsAddr, "127.0.0.1:9092")
+	t.Setenv(envOTELEndpoint, "http://collector.example.test:4318")
+	t.Setenv(envOTELServiceName, "gateway-env-test")
 	t.Setenv(envEnvironment, "test")
 	t.Setenv(envShutdownTimeout, "30s")
 	t.Setenv(envHTTPReadHeader, "3s")
@@ -221,8 +235,11 @@ func TestLoadReadsProcessEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if got.HTTPAddr != "127.0.0.1:9091" || got.Environment != "test" {
+	if got.HTTPAddr != "127.0.0.1:9091" || got.Environment != "test" || got.MetricsAddr != "127.0.0.1:9092" {
 		t.Fatalf("Load() = %+v, want test values from environment", got)
+	}
+	if got.OTELEndpoint != "http://collector.example.test:4318" || got.OTELServiceName != "gateway-env-test" {
+		t.Fatalf("Load() observability = %+v, want OTEL values from environment", got)
 	}
 	if got.ShutdownTimeout != 30*time.Second || got.HTTP.IdleTimeout != 45*time.Second {
 		t.Fatalf("Load() durations = %+v, want parsed environment durations", got)
@@ -249,6 +266,8 @@ func TestValidateReportsAllUnsafeSettings(t *testing.T) {
 		"HTTP.ReadTimeout",
 		"HTTP.WriteTimeout",
 		"HTTP.IdleTimeout",
+		envMetricsAddr,
+		envOTELServiceName,
 		envPolicyPath,
 		envOAuthIssuer,
 		envAudience,

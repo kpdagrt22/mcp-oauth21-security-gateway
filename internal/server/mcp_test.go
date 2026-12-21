@@ -18,11 +18,15 @@ import (
 	"testing"
 	"time"
 
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
@@ -36,6 +40,7 @@ const (
 type capturedUpstreamRequest struct {
 	authorization string
 	contentType   string
+	traceparent   string
 	body          string
 }
 
@@ -50,6 +55,7 @@ func (c *upstreamCapture) add(r *http.Request, body []byte) {
 	c.requests = append(c.requests, capturedUpstreamRequest{
 		authorization: r.Header.Get("Authorization"),
 		contentType:   r.Header.Get("Content-Type"),
+		traceparent:   r.Header.Get("traceparent"),
 		body:          string(body),
 	})
 }
@@ -101,15 +107,19 @@ func (s *captureStore) auditEvents() []store.AuditEvent {
 }
 
 type mcpTestEnv struct {
-	server      *Server
-	store       *captureStore
-	audit       *audit.Recorder
-	jwt         *oauth.JWTManager
-	policy      *policy.Policy
-	limiter     *guardrails.Limiter
-	now         time.Time
-	upstream    *upstreamCapture
-	upstreamURL *url.URL
+	server         *Server
+	store          *captureStore
+	audit          *audit.Recorder
+	jwt            *oauth.JWTManager
+	policy         *policy.Policy
+	limiter        *guardrails.Limiter
+	metrics        *observability.Metrics
+	telemetry      *observability.Telemetry
+	exporter       *tracetest.InMemoryExporter
+	tracerProvider *sdktrace.TracerProvider
+	now            time.Time
+	upstream       *upstreamCapture
+	upstreamURL    *url.URL
 }
 
 func defaultUpstreamResponse(w http.ResponseWriter, body []byte) {
@@ -137,6 +147,23 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 	if err != nil {
 		t.Fatalf("load policy: %v", err)
 	}
+
+	exporter := tracetest.NewInMemoryExporter()
+	tracerProvider, err := observability.NewTracerProvider(context.Background(),
+		observability.TracingConfig{ServiceName: "gateway-test", Environment: "test"},
+		observability.WithSpanExporter(exporter),
+	)
+	if err != nil {
+		t.Fatalf("NewTracerProvider() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if shutdownErr := tracerProvider.Shutdown(context.Background()); shutdownErr != nil {
+			t.Logf("tracer provider shutdown error: %v", shutdownErr)
+		}
+	})
+	metrics := observability.NewMetrics()
+	telemetry := observability.NewTelemetry(metrics, observability.NewTracer(tracerProvider, "gateway-test"), discardLogger())
+	pol.WithTelemetry(telemetry)
 
 	capture := &upstreamCapture{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +215,7 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 	if err != nil {
 		t.Fatalf("NewEncryptor() error = %v", err)
 	}
-	recorder, err := audit.NewRecorder(authedStore, encryptor)
+	recorder, err := audit.NewRecorder(authedStore, encryptor, audit.WithTelemetry(telemetry))
 	if err != nil {
 		t.Fatalf("NewRecorder() error = %v", err)
 	}
@@ -205,6 +232,7 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 	if err != nil {
 		t.Fatalf("NewAuthenticator() error = %v", err)
 	}
+	authenticator.WithTelemetry(telemetry)
 
 	deps := Dependencies{
 		Policy:         pol,
@@ -216,17 +244,22 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 		Store:          authedStore,
 		UpstreamURL:    upstreamURL,
 		UpstreamClient: NewUpstreamHTTPClient(2 * time.Second),
+		Telemetry:      telemetry,
 	}
 	return &mcpTestEnv{
-		server:      New(config.Defaults(), discardLogger(), deps),
-		store:       authedStore,
-		audit:       recorder,
-		jwt:         jwtManager,
-		policy:      pol,
-		limiter:     limiter,
-		now:         now,
-		upstream:    capture,
-		upstreamURL: upstreamURL,
+		server:         New(config.Defaults(), discardLogger(), deps),
+		store:          authedStore,
+		audit:          recorder,
+		jwt:            jwtManager,
+		policy:         pol,
+		limiter:        limiter,
+		metrics:        metrics,
+		telemetry:      telemetry,
+		exporter:       exporter,
+		tracerProvider: tracerProvider,
+		now:            now,
+		upstream:       capture,
+		upstreamURL:    upstreamURL,
 	}
 }
 
@@ -677,6 +710,9 @@ func TestMCPToolRateLimit(t *testing.T) {
 	}
 	if _, ok := trace["retry_after_seconds"].(float64); !ok {
 		t.Errorf("retry_after_seconds missing or wrong type: %+v", trace["retry_after_seconds"])
+	}
+	if metricsBody := env.metricsText(t); !strings.Contains(metricsBody, `gateway_mcp_decisions_total{decision="rate_limited"} 1`) {
+		t.Errorf("metrics missing rate_limited decision:\n%s", metricsBody)
 	}
 }
 

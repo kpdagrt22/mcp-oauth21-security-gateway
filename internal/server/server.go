@@ -17,6 +17,7 @@ import (
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/problem"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
@@ -43,6 +44,7 @@ type Dependencies struct {
 	Store          store.Store
 	UpstreamURL    *url.URL
 	UpstreamClient *http.Client
+	Telemetry      *observability.Telemetry
 }
 
 // Server owns the HTTP server lifecycle and its handlers.
@@ -77,9 +79,14 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		mux.HandleFunc("POST /mcp", srv.handleMCPUnavailable)
 	}
 
+	var handler http.Handler = mux
+	if deps.Telemetry != nil {
+		handler = deps.Telemetry.HTTPMiddleware(mux)
+	}
+
 	srv.httpServer = &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
 		ReadTimeout:       cfg.HTTP.ReadTimeout,
 		WriteTimeout:      cfg.HTTP.WriteTimeout,
@@ -165,7 +172,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.deps.Store.Ping(ctx); err != nil {
-		s.logger.Warn("readiness check failed", "component", "store")
+		s.logger.WarnContext(r.Context(), "readiness check failed", "component", "store")
 		s.writeJSON(w, http.StatusServiceUnavailable, readinessPayload{
 			Status: "not_ready",
 			Checks: map[string]string{"store": "unavailable"},
@@ -191,4 +198,90 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, payload any) {
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		s.logger.Warn("failed to write JSON response", "error", err)
 	}
+}
+
+// MetricsServer serves Prometheus metrics on a dedicated internal listener.
+type MetricsServer struct {
+	httpServer      *http.Server
+	logger          *slog.Logger
+	shutdownTimeout time.Duration
+}
+
+// NewMetricsServer builds a dedicated metrics HTTP server exposing only
+// GET /metrics.
+func NewMetricsServer(cfg config.Config, handler http.Handler, logger *slog.Logger) *MetricsServer {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	mux := http.NewServeMux()
+	if handler != nil {
+		mux.Handle("GET /metrics", handler)
+	} else {
+		mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+			problem.WriteStatus(w, http.StatusServiceUnavailable, "metrics_unavailable", "Service Unavailable", "Metrics are not configured.")
+		})
+	}
+	return &MetricsServer{
+		logger:          logger,
+		shutdownTimeout: cfg.ShutdownTimeout,
+		httpServer: &http.Server{
+			Addr:              cfg.MetricsAddr,
+			Handler:           mux,
+			ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
+			ReadTimeout:       cfg.HTTP.ReadTimeout,
+			WriteTimeout:      cfg.HTTP.WriteTimeout,
+			IdleTimeout:       cfg.HTTP.IdleTimeout,
+			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		},
+	}
+}
+
+// Handler returns the metrics listener handler.
+func (s *MetricsServer) Handler() http.Handler {
+	return s.httpServer.Handler
+}
+
+// ListenAndServe binds GATEWAY_METRICS_ADDR and serves until ctx is canceled.
+func (s *MetricsServer) ListenAndServe(ctx context.Context) error {
+	listener, err := net.Listen("tcp", s.httpServer.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on metrics address %q: %w", s.httpServer.Addr, err)
+	}
+	return s.Serve(ctx, listener)
+}
+
+// Serve serves metrics on listener with graceful shutdown.
+func (s *MetricsServer) Serve(ctx context.Context, listener net.Listener) error {
+	if listener == nil {
+		return errors.New("metrics listener must not be nil")
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- s.httpServer.Serve(listener)
+	}()
+	s.logger.InfoContext(ctx, "metrics HTTP server listening", "address", listener.Addr().String())
+
+	select {
+	case err := <-serveErr:
+		if err == nil || errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("serve metrics HTTP: %w", err)
+	case <-ctx.Done():
+	}
+
+	s.logger.Info("shutting down metrics HTTP server", "timeout", s.shutdownTimeout.String())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
+	defer cancel()
+	if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
+		if closeErr := s.httpServer.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
+			s.logger.Error("force-closing metrics HTTP server failed", "error", closeErr)
+		}
+		return fmt.Errorf("shutdown metrics HTTP server: %w", err)
+	}
+	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve metrics HTTP during shutdown: %w", err)
+	}
+	s.logger.Info("metrics HTTP server stopped")
+	return nil
 }

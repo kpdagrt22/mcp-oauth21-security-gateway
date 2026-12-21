@@ -487,9 +487,13 @@ paths:
       operationId: getMetrics
       summary: Prometheus metrics exposition
       description: |
-        Exposes Prometheus text-format operational metrics for internal scrape
-        networks. Metrics must never include raw tokens, authorization codes,
-        client secrets, or unredacted tool arguments.
+        Exposes Prometheus text-format operational metrics on a dedicated
+        internal metrics listener configured by GATEWAY_METRICS_ADDR (for
+        example :9090). The public API listener does not serve /metrics and
+        ingress must not route to the metrics port. Labels are strictly
+        bounded low-cardinality values and never include raw agent/user IDs,
+        tool arguments, tokens, authorization codes, client secrets, or raw
+        request paths.
       responses:
         '200':
           description: Prometheus metrics in text exposition format.

@@ -4,6 +4,7 @@ package policy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +14,10 @@ import (
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/schemas"
 )
 
@@ -88,6 +92,13 @@ type Policy struct {
 	agentsByID      map[string]Agent
 	agentsBySubject map[string]Agent
 	tools           map[string]Tool
+	telemetry       *observability.Telemetry
+}
+
+// WithTelemetry attaches observability instrumentation to the policy engine.
+func (p *Policy) WithTelemetry(telemetry *observability.Telemetry) *Policy {
+	p.telemetry = telemetry
+	return p
 }
 
 // LoadFile reads, schema-validates, and compiles a policy file.
@@ -220,6 +231,27 @@ func (p *Policy) Tool(name string) (Tool, bool) {
 // Authorize enforces required scopes and evaluates all matching RBAC/ABAC
 // rules. Explicit deny overrides allow; missing allow defaults to deny.
 func (p *Policy) Authorize(agentID string, tokenScopes []string, toolName string, arguments map[string]any) Decision {
+	return p.AuthorizeWithContext(context.Background(), agentID, tokenScopes, toolName, arguments)
+}
+
+// AuthorizeWithContext is Authorize with OpenTelemetry span propagation.
+func (p *Policy) AuthorizeWithContext(ctx context.Context, agentID string, tokenScopes []string, toolName string, arguments map[string]any) Decision {
+	_, span := p.telemetry.Start(ctx, "policy.authorize", trace.SpanKindInternal)
+	defer span.End()
+
+	decision := p.authorize(agentID, tokenScopes, toolName, arguments)
+	outcome := "deny"
+	if decision.Allowed {
+		outcome = "allow"
+	}
+	span.SetAttributes(
+		attribute.String("policy.decision", outcome),
+		attribute.String("policy.reason", decision.Reason),
+	)
+	return decision
+}
+
+func (p *Policy) authorize(agentID string, tokenScopes []string, toolName string, arguments map[string]any) Decision {
 	agent, ok := p.agentsByID[agentID]
 	if !ok {
 		return Decision{Allowed: false, Reason: "agent_not_found"}

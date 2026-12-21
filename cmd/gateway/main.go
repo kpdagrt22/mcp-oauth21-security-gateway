@@ -21,6 +21,7 @@ import (
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/server"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
@@ -31,9 +32,9 @@ import (
 const startupTimeout = 30 * time.Second
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+	logger := slog.New(observability.NewContextHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
-	}))
+	})))
 
 	if err := run(logger); err != nil {
 		logger.Error("gateway exited with error", "error", err)
@@ -50,10 +51,34 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	tracingProvider, err := observability.SetupTracing(ctx, observability.TracingConfig{
+		Endpoint:    cfg.OTELEndpoint,
+		ServiceName: cfg.OTELServiceName,
+		Environment: cfg.Environment,
+	})
+	if err != nil {
+		return fmt.Errorf("initialize tracing: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if shutdownErr := tracingProvider.Shutdown(shutdownCtx); shutdownErr != nil {
+			logger.Error("tracer provider shutdown failed", "error", shutdownErr)
+		}
+	}()
+
+	metrics := observability.NewMetrics()
+	telemetry := observability.NewTelemetry(
+		metrics,
+		observability.NewTracer(tracingProvider, "github.com/kpdagrt22/mcp-oauth21-security-gateway"),
+		logger,
+	)
+
 	policyEngine, err := policy.LoadFile(cfg.PolicyPath)
 	if err != nil {
 		return fmt.Errorf("load policy: %w", err)
 	}
+	policyEngine.WithTelemetry(telemetry)
 
 	startupCtx, cancelStartup := context.WithTimeout(ctx, startupTimeout)
 	defer cancelStartup()
@@ -85,7 +110,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("initialize trace encryptor: %w", err)
 	}
-	auditRecorder, err := audit.NewRecorder(persistence, encryptor)
+	auditRecorder, err := audit.NewRecorder(persistence, encryptor, audit.WithTelemetry(telemetry))
 	if err != nil {
 		return fmt.Errorf("initialize audit recorder: %w", err)
 	}
@@ -107,11 +132,12 @@ func run(logger *slog.Logger) error {
 		RefreshTokenTTL: cfg.RefreshTokenTTL,
 		AuthCodeTTL:     cfg.AuthCodeTTL,
 	}, oauth.ServiceDependencies{
-		Store:   persistence,
-		Agents:  policyEngine,
-		JWT:     jwtManager,
-		Auditor: auditRecorder,
-		Logger:  logger,
+		Store:     persistence,
+		Agents:    policyEngine,
+		JWT:       jwtManager,
+		Auditor:   auditRecorder,
+		Logger:    logger,
+		Telemetry: telemetry,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize OAuth service: %w", err)
@@ -125,6 +151,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("initialize authenticator: %w", err)
 	}
+	authenticator.WithTelemetry(telemetry)
 
 	var upstreamURL *url.URL
 	if cfg.UpstreamMCPURL != "" {
@@ -146,21 +173,48 @@ func run(logger *slog.Logger) error {
 		Store:          persistence,
 		UpstreamURL:    upstreamURL,
 		UpstreamClient: server.NewUpstreamHTTPClient(cfg.UpstreamTimeout),
+		Telemetry:      telemetry,
 	}
 	srv := server.New(cfg, logger, deps)
+	metricsSrv := server.NewMetricsServer(cfg, metrics.Handler(), logger)
 
 	logger.Info(
 		"starting MCP OAuth 2.1 security gateway",
 		"environment", cfg.Environment,
 		"address", cfg.HTTPAddr,
+		"metrics_address", cfg.MetricsAddr,
+		"otel_endpoint_configured", cfg.OTELEndpoint != "",
 		"oauth_issuer", cfg.OAuthIssuer,
 		"audience", cfg.Audience,
 		"store", storeKind(cfg),
 		"upstream_configured", upstreamURL != nil,
 	)
 
-	if err := srv.ListenAndServe(ctx); err != nil {
-		return fmt.Errorf("run HTTP server: %w", err)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	type serverResult struct {
+		name string
+		err  error
+	}
+	results := make(chan serverResult, 2)
+	go func() {
+		results <- serverResult{name: "gateway", err: srv.ListenAndServe(runCtx)}
+	}()
+	go func() {
+		results <- serverResult{name: "metrics", err: metricsSrv.ListenAndServe(runCtx)}
+	}()
+
+	var runErr error
+	for i := 0; i < 2; i++ {
+		result := <-results
+		if result.err != nil && runErr == nil {
+			runErr = fmt.Errorf("%s server: %w", result.name, result.err)
+			cancelRun()
+		}
+	}
+	if runErr != nil {
+		return runErr
 	}
 
 	logger.Info("gateway stopped cleanly")

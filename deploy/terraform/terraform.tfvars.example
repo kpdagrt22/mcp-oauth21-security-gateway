@@ -1,0 +1,55 @@
+# Example values only. Copy real values from Project 1 outputs, e.g.:
+#   terraform -chdir=../aws-zero-trust-landing-zone-tf/live/dev output -json
+
+aws_region  = "ap-south-1"
+environment = "dev"
+name_prefix = "mcp-gateway"
+
+# Project 1 live/dev outputs:
+vpc_id           = "<project1-vpc-id>"
+vpc_cidr_block   = "10.20.0.0/16"
+public_subnet_ids = [
+  "<project1-public-subnet-1>",
+  "<project1-public-subnet-2>",
+]
+private_subnet_ids = [
+  "<project1-private-subnet-1>",
+  "<project1-private-subnet-2>",
+]
+kms_key_arn = "<project1-kms-key-arn>"
+interface_endpoint_ids = {
+  "ecr.api" = "<project1-ecr-api-vpce-id>"
+  "ecr.dkr" = "<project1-ecr-dkr-vpce-id>"
+  "sts"     = "<project1-sts-vpce-id>"
+}
+
+# Public HTTPS ingress (ALB listens on 443 only).
+acm_certificate_arn   = "<acm-certificate-arn-for-gateway-hostname>"
+allowed_ingress_cidrs = ["0.0.0.0/0"]
+
+# Internal Prometheus scraping only; port 9090 is never attached to the ALB.
+metrics_allowed_cidrs = ["10.20.0.0/16"]
+
+# Gateway runtime configuration.
+upstream_mcp_url              = "https://mcp-upstream.example.invalid/mcp"
+oauth_issuer                  = "https://gateway.example.invalid"
+audience                      = "https://gateway.example.invalid/mcp"
+otel_exporter_otlp_endpoint   = ""
+otel_service_name             = "mcp-oauth21-security-gateway"
+image_tag                     = "v1"
+desired_count                 = 1
+task_cpu                      = 512
+task_memory                   = 1024
+log_retention_days            = 365
+
+# Lab teardown defaults; set these for production:
+#   db_multi_az = true, db_deletion_protection = true,
+#   db_skip_final_snapshot = false, secret_recovery_window_in_days = 7
+#   alb_deletion_protection = true, force_destroy_alb_log_bucket = false
+db_multi_az                      = false
+db_deletion_protection           = false
+db_skip_final_snapshot           = true
+secret_recovery_window_in_days   = 0
+force_destroy_alb_log_bucket     = true
+alb_deletion_protection          = false
+ecr_force_delete                 = true

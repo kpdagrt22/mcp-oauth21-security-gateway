@@ -1,0 +1,188 @@
+package observability
+
+import (
+	"strings"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"net/http"
+	"time"
+)
+
+var (
+	httpMethods   = map[string]struct{}{"GET": {}, "POST": {}, "OTHER": {}}
+	httpRoutes    = map[string]struct{}{"well-known": {}, "oauth_authorize": {}, "oauth_token": {}, "oauth_revoke": {}, "mcp": {}, "healthz": {}, "readyz": {}, "unmatched": {}}
+	oauthEvents   = map[string]struct{}{"authorize": {}, "token_issued": {}, "refresh_rotated": {}, "refresh_reuse_detected": {}, "revoked": {}, "rejected": {}, "other": {}}
+	oauthReasons  = map[string]struct{}{"invalid_request": {}, "invalid_client": {}, "invalid_grant": {}, "invalid_scope": {}, "invalid_target": {}, "unauthorized_client": {}, "unsupported_grant_type": {}, "unsupported_response_type": {}, "server_error": {}, "other": {}}
+	mcpDecisions  = map[string]struct{}{"allow": {}, "deny": {}, "method_denied": {}, "rate_limited": {}, "invalid_request": {}, "upstream_error": {}, "other": {}}
+	auditOps      = map[string]struct{}{"encrypt": {}, "persist": {}, "other": {}}
+	auditOutcomes = map[string]struct{}{"success": {}, "error": {}, "other": {}}
+)
+
+// Metrics owns the gateway's isolated Prometheus registry and bounded metrics.
+type Metrics struct {
+	registry        *prometheus.Registry
+	httpRequests    *prometheus.CounterVec
+	httpDuration    *prometheus.HistogramVec
+	oauthEvents     *prometheus.CounterVec
+	oauthRejections *prometheus.CounterVec
+	mcpDecisions    *prometheus.CounterVec
+	auditOperations *prometheus.CounterVec
+}
+
+// NewMetrics constructs a dedicated Prometheus registry with gateway metrics.
+func NewMetrics() *Metrics {
+	registry := prometheus.NewRegistry()
+	m := &Metrics{
+		registry: registry,
+		httpRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_http_requests_total",
+			Help: "Total HTTP requests processed by the public gateway listener.",
+		}, []string{"method", "route", "status_class"}),
+		httpDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "gateway_http_request_duration_seconds",
+			Help:    "HTTP request duration in seconds on the public gateway listener.",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"method", "route"}),
+		oauthEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_oauth_events_total",
+			Help: "OAuth 2.1 events by bounded event name.",
+		}, []string{"event"}),
+		oauthRejections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_oauth_rejections_total",
+			Help: "Rejected OAuth requests by bounded OAuth error code.",
+		}, []string{"reason"}),
+		mcpDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_mcp_decisions_total",
+			Help: "MCP proxy decisions and outcomes by bounded decision name.",
+		}, []string{"decision"}),
+		auditOperations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_audit_operations_total",
+			Help: "Audit persistence and encryption outcomes.",
+		}, []string{"operation", "outcome"}),
+	}
+	registry.MustRegister(
+		m.httpRequests,
+		m.httpDuration,
+		m.oauthEvents,
+		m.oauthRejections,
+		m.mcpDecisions,
+		m.auditOperations,
+	)
+	return m
+}
+
+// Registry exposes the underlying registry for tests and advanced scrapers.
+func (m *Metrics) Registry() *prometheus.Registry {
+	if m == nil {
+		return nil
+	}
+	return m.registry
+}
+
+// Handler returns the Prometheus scrape handler for this registry.
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
+}
+
+// ObserveHTTP observes one HTTP request with bounded label normalization.
+func (m *Metrics) ObserveHTTP(method, route string, status int, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	method = normalizeLabel(method, httpMethods, "OTHER")
+	route = normalizeLabel(route, httpRoutes, "unmatched")
+	statusClass := statusClassFor(status)
+	m.httpRequests.WithLabelValues(method, route, statusClass).Inc()
+	m.httpDuration.WithLabelValues(method, route).Observe(duration.Seconds())
+}
+
+// OAuthEvent increments the OAuth event counter with bounded normalization.
+func (m *Metrics) OAuthEvent(event string) {
+	if m == nil {
+		return
+	}
+	m.oauthEvents.WithLabelValues(normalizeLabel(event, oauthEvents, "other")).Inc()
+}
+
+// OAuthRejected increments the OAuth rejection counter with bounded normalization.
+func (m *Metrics) OAuthRejected(reason string) {
+	if m == nil {
+		return
+	}
+	m.oauthRejections.WithLabelValues(normalizeLabel(reason, oauthReasons, "other")).Inc()
+}
+
+// MCPDecision increments the MCP decision counter with bounded normalization.
+func (m *Metrics) MCPDecision(decision string) {
+	if m == nil {
+		return
+	}
+	m.mcpDecisions.WithLabelValues(normalizeLabel(decision, mcpDecisions, "other")).Inc()
+}
+
+// AuditOperation increments the audit operation counter with bounded normalization.
+func (m *Metrics) AuditOperation(operation, outcome string) {
+	if m == nil {
+		return
+	}
+	m.auditOperations.WithLabelValues(
+		normalizeLabel(operation, auditOps, "other"),
+		normalizeLabel(outcome, auditOutcomes, "other"),
+	).Inc()
+}
+
+func statusClassFor(status int) string {
+	switch {
+	case status >= 200 && status < 300:
+		return "2xx"
+	case status >= 300 && status < 400:
+		return "3xx"
+	case status >= 400 && status < 500:
+		return "4xx"
+	case status >= 500 && status < 600:
+		return "5xx"
+	default:
+		return "other"
+	}
+}
+
+func normalizeLabel(value string, allowed map[string]struct{}, fallback string) string {
+	value = strings.TrimSpace(value)
+	if _, ok := allowed[value]; ok {
+		return value
+	}
+	return fallback
+}
+
+func normalizeHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet:
+		return "GET"
+	case http.MethodPost:
+		return "POST"
+	default:
+		return "OTHER"
+	}
+}
+
+func routeLabel(path string) string {
+	switch path {
+	case "/.well-known/oauth-authorization-server":
+		return "well-known"
+	case "/oauth/authorize":
+		return "oauth_authorize"
+	case "/oauth/token":
+		return "oauth_token"
+	case "/oauth/revoke":
+		return "oauth_revoke"
+	case "/mcp":
+		return "mcp"
+	case "/healthz":
+		return "healthz"
+	case "/readyz":
+		return "readyz"
+	default:
+		return "unmatched"
+	}
+}

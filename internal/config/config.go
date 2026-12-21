@@ -21,6 +21,9 @@ const (
 	envHTTPReadTimeout      = "GATEWAY_HTTP_READ_TIMEOUT"
 	envWriteTimeout         = "GATEWAY_HTTP_WRITE_TIMEOUT"
 	envHTTPIdleTimeout      = "GATEWAY_HTTP_IDLE_TIMEOUT"
+	envMetricsAddr          = "GATEWAY_METRICS_ADDR"
+	envOTELEndpoint         = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	envOTELServiceName      = "OTEL_SERVICE_NAME"
 	envDatabaseURL          = "GATEWAY_DATABASE_URL"
 	envPolicyPath           = "GATEWAY_POLICY_PATH"
 	envOAuthIssuer          = "GATEWAY_OAUTH_ISSUER"
@@ -41,6 +44,8 @@ const (
 	defaultReadBudget       = 15 * time.Second
 	defaultWriteBudget      = 15 * time.Second
 	defaultIdleBudget       = 60 * time.Second
+	defaultMetricsAddr      = ":9090"
+	defaultOTELServiceName  = "mcp-oauth21-security-gateway"
 	defaultPolicyPath       = "configs/policy.example.json"
 	defaultOAuthIssuer      = "http://localhost:8080"
 	defaultAudience         = "http://localhost:8080/mcp"
@@ -58,6 +63,10 @@ type Config struct {
 	Environment     string
 	ShutdownTimeout time.Duration
 	HTTP            HTTPConfig
+
+	MetricsAddr     string
+	OTELEndpoint    string
+	OTELServiceName string
 
 	DatabaseURL     string
 	PolicyPath      string
@@ -95,6 +104,8 @@ func Defaults() Config {
 			WriteTimeout:      defaultWriteBudget,
 			IdleTimeout:       defaultIdleBudget,
 		},
+		MetricsAddr:     defaultMetricsAddr,
+		OTELServiceName: defaultOTELServiceName,
 		PolicyPath:      defaultPolicyPath,
 		OAuthIssuer:     defaultOAuthIssuer,
 		Audience:        defaultAudience,
@@ -124,6 +135,9 @@ func load(lookup lookupFunc) (Config, error) {
 	}
 	setString(envHTTPAddr, &cfg.HTTPAddr)
 	setString(envEnvironment, &cfg.Environment)
+	setString(envMetricsAddr, &cfg.MetricsAddr)
+	setString(envOTELEndpoint, &cfg.OTELEndpoint)
+	setString(envOTELServiceName, &cfg.OTELServiceName)
 	setString(envDatabaseURL, &cfg.DatabaseURL)
 	setString(envPolicyPath, &cfg.PolicyPath)
 	setString(envOAuthIssuer, &cfg.OAuthIssuer)
@@ -217,6 +231,20 @@ func (c Config) Validate() error {
 	}
 	if c.HTTP.IdleTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("%s (HTTP.IdleTimeout) must be greater than zero", envHTTPIdleTimeout))
+	}
+	if err := validateHTTPAddr(c.MetricsAddr); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", envMetricsAddr, err))
+	}
+	if c.MetricsAddr != "" && c.MetricsAddr == c.HTTPAddr {
+		errs = append(errs, fmt.Errorf("%s must differ from %s so metrics stay on a dedicated listener", envMetricsAddr, envHTTPAddr))
+	}
+	if c.OTELEndpoint != "" {
+		if err := validateAbsoluteHTTPURL(c.OTELEndpoint); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", envOTELEndpoint, err))
+		}
+	}
+	if strings.TrimSpace(c.OTELServiceName) == "" {
+		errs = append(errs, fmt.Errorf("%s must not be empty", envOTELServiceName))
 	}
 
 	if strings.TrimSpace(c.PolicyPath) == "" {

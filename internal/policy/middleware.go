@@ -8,7 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/problem"
 )
 
@@ -30,11 +34,18 @@ var errAuthBackend = errors.New("policy: authentication backend unavailable")
 
 // Authenticator verifies Bearer JWTs and binds them to active policy agents.
 type Authenticator struct {
-	policy   *Policy
-	verifier oauth.AccessTokenVerifier
-	sessions SessionChecker
-	audience string
-	now      func() time.Time
+	policy    *Policy
+	verifier  oauth.AccessTokenVerifier
+	sessions  SessionChecker
+	audience  string
+	telemetry *observability.Telemetry
+	now       func() time.Time
+}
+
+// WithTelemetry attaches observability instrumentation to the authenticator.
+func (a *Authenticator) WithTelemetry(telemetry *observability.Telemetry) *Authenticator {
+	a.telemetry = telemetry
+	return a
 }
 
 // NewAuthenticator constructs an Authenticator.
@@ -63,17 +74,27 @@ func NewAuthenticator(p *Policy, verifier oauth.AccessTokenVerifier, sessions Se
 // Require wraps next with Bearer authentication and bound-agent verification.
 func (a *Authenticator) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal, err := a.authenticate(r)
+		ctx, span := a.telemetry.Start(r.Context(), "auth.verify", trace.SpanKindInternal)
+		defer span.End()
+		principal, err := a.authenticate(r.WithContext(ctx))
 		if err != nil {
+			span.SetAttributes(attribute.String("auth.outcome", "denied"))
 			if errors.Is(err, errAuthBackend) {
+				span.SetAttributes(attribute.Bool("auth.backend_error", true))
+				a.telemetry.MCPDecision("deny")
 				problem.WriteStatus(w, http.StatusServiceUnavailable, "auth_unavailable", "Authentication unavailable", "Authentication backend is temporarily unavailable.")
 				return
 			}
+			a.telemetry.MCPDecision("deny")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="mcp-gateway", error="invalid_token"`)
 			problem.WriteStatus(w, http.StatusUnauthorized, "invalid_token", "Unauthorized", "A valid bound-agent bearer token is required.")
 			return
 		}
-		ctx := context.WithValue(r.Context(), principalContextKey{}, principal)
+		span.SetAttributes(
+			attribute.String("auth.outcome", "allowed"),
+			attribute.Bool("auth.bound_agent", true),
+		)
+		ctx = context.WithValue(ctx, principalContextKey{}, principal)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

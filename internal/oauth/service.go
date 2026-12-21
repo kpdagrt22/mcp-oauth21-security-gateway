@@ -13,6 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 )
 
@@ -39,11 +44,12 @@ type ServiceConfig struct {
 
 // ServiceDependencies are the collaborators required by Service.
 type ServiceDependencies struct {
-	Store   store.OAuthStore
-	Agents  AgentCatalog
-	JWT     *JWTManager
-	Auditor Auditor
-	Logger  *slog.Logger
+	Store     store.OAuthStore
+	Agents    AgentCatalog
+	JWT       *JWTManager
+	Auditor   Auditor
+	Logger    *slog.Logger
+	Telemetry *observability.Telemetry
 }
 
 // OAuthError is an OAuth protocol error safe to expose in Problem Details.
@@ -62,14 +68,15 @@ func oauthError(code, description string) error {
 
 // Service implements OAuth 2.1 authorization, token rotation, and revocation.
 type Service struct {
-	cfg     ServiceConfig
-	store   store.OAuthStore
-	agents  AgentCatalog
-	jwt     *JWTManager
-	auditor Auditor
-	logger  *slog.Logger
-	now     func() time.Time
-	random  io.Reader
+	cfg       ServiceConfig
+	store     store.OAuthStore
+	agents    AgentCatalog
+	jwt       *JWTManager
+	auditor   Auditor
+	logger    *slog.Logger
+	telemetry *observability.Telemetry
+	now       func() time.Time
+	random    io.Reader
 }
 
 // NewService validates dependencies and creates an OAuth service.
@@ -106,14 +113,15 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 		logger = slog.Default()
 	}
 	return &Service{
-		cfg:     cfg,
-		store:   deps.Store,
-		agents:  deps.Agents,
-		jwt:     deps.JWT,
-		auditor: deps.Auditor,
-		logger:  logger,
-		now:     time.Now,
-		random:  rand.Reader,
+		cfg:       cfg,
+		store:     deps.Store,
+		agents:    deps.Agents,
+		jwt:       deps.JWT,
+		auditor:   deps.Auditor,
+		logger:    logger,
+		telemetry: deps.Telemetry,
+		now:       time.Now,
+		random:    rand.Reader,
 	}, nil
 }
 
@@ -137,7 +145,21 @@ type AuthorizeResult struct {
 
 // Authorize validates the client, redirect URI, audience, scopes, and PKCE
 // S256 challenge, then stores a hashed single-use authorization code.
-func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (AuthorizeResult, error) {
+func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (_ AuthorizeResult, err error) {
+	ctx, span := s.telemetry.Start(ctx, "oauth.authorize", trace.SpanKindServer)
+	defer span.End()
+	defer func() {
+		if err != nil {
+			code := oauthErrorCode(err)
+			span.SetAttributes(attribute.String("oauth.error_code", code))
+			span.SetStatus(codes.Error, code)
+			s.telemetry.OAuthEvent("rejected")
+			s.telemetry.OAuthRejected(code)
+			return
+		}
+		s.telemetry.OAuthEvent("authorize")
+	}()
+
 	if req.ResponseType != "code" {
 		return AuthorizeResult{}, oauthError("unsupported_response_type", "response_type must be code")
 	}
@@ -237,7 +259,26 @@ type TokenResponse struct {
 }
 
 // Token dispatches authorization_code and refresh_token grants.
-func (s *Service) Token(ctx context.Context, req TokenRequest) (TokenResponse, error) {
+func (s *Service) Token(ctx context.Context, req TokenRequest) (_ TokenResponse, err error) {
+	ctx, span := s.telemetry.Start(ctx, "oauth.token", trace.SpanKindServer)
+	defer span.End()
+	defer func() {
+		if err != nil {
+			code := oauthErrorCode(err)
+			span.SetAttributes(attribute.String("oauth.error_code", code))
+			span.SetStatus(codes.Error, code)
+			s.telemetry.OAuthEvent("rejected")
+			s.telemetry.OAuthRejected(code)
+			return
+		}
+		switch req.GrantType {
+		case "authorization_code":
+			s.telemetry.OAuthEvent("token_issued")
+		case "refresh_token":
+			s.telemetry.OAuthEvent("refresh_rotated")
+		}
+	}()
+
 	switch req.GrantType {
 	case "authorization_code":
 		return s.exchangeAuthorizationCode(ctx, req)
@@ -374,6 +415,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 		return TokenResponse{}, fmt.Errorf("oauth: load refresh token: %w", err)
 	}
 	if existing.RevokedAt != nil || len(existing.ReplacedByHash) > 0 {
+		s.telemetry.OAuthEvent("refresh_reuse_detected")
 		s.revokeFamilyAndAudit(ctx, "oauth.refresh_token.reuse", existing.FamilyID, existing.AgentID, now, map[string]any{
 			"client_id": existing.ClientID,
 			"family_id": existing.FamilyID,
@@ -409,6 +451,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrRefreshTokenReuse):
+			s.telemetry.OAuthEvent("refresh_reuse_detected")
 			s.revokeFamilyAndAudit(ctx, "oauth.refresh_token.reuse", rotated.FamilyID, rotated.AgentID, now, map[string]any{
 				"client_id": rotated.ClientID,
 				"family_id": rotated.FamilyID,
@@ -444,7 +487,24 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 // Revoke processes a token revocation request. Unknown, already revoked, and
 // mismatched-client tokens return nil after a well-formed request to avoid
 // token-state enumeration.
-func (s *Service) Revoke(ctx context.Context, token, clientID string) error {
+func (s *Service) Revoke(ctx context.Context, token, clientID string) (err error) {
+	ctx, span := s.telemetry.Start(ctx, "oauth.revoke", trace.SpanKindServer)
+	defer span.End()
+	revoked := false
+	defer func() {
+		if err != nil {
+			code := oauthErrorCode(err)
+			span.SetAttributes(attribute.String("oauth.error_code", code))
+			span.SetStatus(codes.Error, code)
+			s.telemetry.OAuthEvent("rejected")
+			s.telemetry.OAuthRejected(code)
+			return
+		}
+		if revoked {
+			s.telemetry.OAuthEvent("revoked")
+		}
+	}()
+
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(clientID) == "" {
 		return oauthError("invalid_request", "token and client_id are required")
 	}
@@ -456,6 +516,7 @@ func (s *Service) Revoke(ctx context.Context, token, clientID string) error {
 			if err := s.store.RevokeTokenFamily(ctx, refreshRecord.FamilyID, now); err != nil {
 				return fmt.Errorf("oauth: revoke token family: %w", err)
 			}
+			revoked = true
 			s.recordAudit(ctx, "oauth.token.revoked", refreshRecord.AgentID, map[string]any{
 				"client_id": refreshRecord.ClientID,
 				"family_id": refreshRecord.FamilyID,
@@ -473,6 +534,7 @@ func (s *Service) Revoke(ctx context.Context, token, clientID string) error {
 		if err := s.store.RevokeTokenFamily(ctx, claims.SessionID, now); err != nil {
 			return fmt.Errorf("oauth: revoke token family from access token: %w", err)
 		}
+		revoked = true
 		s.recordAudit(ctx, "oauth.token.revoked", claims.AgentID, map[string]any{
 			"client_id": claims.ClientID,
 			"family_id": claims.SessionID,
@@ -540,7 +602,7 @@ func (s *Service) newOpaqueToken() (string, error) {
 func (s *Service) revokeFamilyAndAudit(ctx context.Context, eventType, familyID, agentID string, now time.Time, trace map[string]any) {
 	if familyID != "" {
 		if err := s.store.RevokeTokenFamily(ctx, familyID, now); err != nil {
-			s.logger.Error("failed to revoke token family", "event_type", eventType, "error", err)
+			s.logger.ErrorContext(ctx, "failed to revoke token family", "event_type", eventType, "error", err)
 		}
 	}
 	s.recordAudit(ctx, eventType, agentID, trace)
@@ -548,7 +610,7 @@ func (s *Service) revokeFamilyAndAudit(ctx context.Context, eventType, familyID,
 
 func (s *Service) recordAudit(ctx context.Context, eventType, agentID string, trace map[string]any) {
 	if err := s.auditor.Record(ctx, eventType, agentID, trace); err != nil {
-		s.logger.Error("failed to record security audit event", "event_type", eventType, "error", err)
+		s.logger.ErrorContext(ctx, "failed to record security audit event", "event_type", eventType, "error", err)
 	}
 }
 
@@ -615,4 +677,12 @@ func cloneStrings(values []string) []string {
 	out := make([]string, len(values))
 	copy(out, values)
 	return out
+}
+
+func oauthErrorCode(err error) string {
+	var oauthErr *OAuthError
+	if errors.As(err, &oauthErr) && oauthErr.Code != "" {
+		return oauthErr.Code
+	}
+	return "server_error"
 }

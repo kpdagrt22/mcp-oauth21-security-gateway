@@ -22,6 +22,19 @@ coverage.html
 postgres-data/
 .golangci-lint-cache/
 
+# Terraform state, plans, and local provider cache (commit .terraform.lock.hcl)
+.terraform/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+terraform.tfvars
+*.auto.tfvars
+
 # IDE and OS artifacts
 .idea/
 .vscode/

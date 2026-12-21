@@ -12,6 +12,10 @@ import (
 	"testing"
 	"time"
 
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
 )
@@ -105,12 +109,15 @@ func (a *recordingAuditor) eventsByType(eventType string) []auditEvent {
 }
 
 type testEnv struct {
-	svc     *Service
-	store   *memory.Store
-	jwt     *JWTManager
-	auditor *recordingAuditor
-	catalog *testCatalog
-	now     time.Time
+	svc            *Service
+	store          *memory.Store
+	jwt            *JWTManager
+	auditor        *recordingAuditor
+	catalog        *testCatalog
+	metrics        *observability.Metrics
+	exporter       *tracetest.InMemoryExporter
+	tracerProvider *sdktrace.TracerProvider
+	now            time.Time
 }
 
 func discardLogger() *slog.Logger {
@@ -130,6 +137,23 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("NewJWTManager() error = %v", err)
 	}
 	env.jwt = jwtManager
+	exporter := tracetest.NewInMemoryExporter()
+	tracerProvider, tracerErr := observability.NewTracerProvider(context.Background(),
+		observability.TracingConfig{ServiceName: "oauth-test", Environment: "test"},
+		observability.WithSpanExporter(exporter),
+	)
+	if tracerErr != nil {
+		t.Fatalf("NewTracerProvider() error = %v", tracerErr)
+	}
+	t.Cleanup(func() {
+		if shutdownErr := tracerProvider.Shutdown(context.Background()); shutdownErr != nil {
+			t.Logf("tracer provider shutdown error: %v", shutdownErr)
+		}
+	})
+	env.tracerProvider = tracerProvider
+	env.exporter = exporter
+	env.metrics = observability.NewMetrics()
+	telemetry := observability.NewTelemetry(env.metrics, observability.NewTracer(tracerProvider, "oauth-test"), discardLogger())
 	svc, err := NewService(ServiceConfig{
 		Issuer:          testIssuer,
 		Audience:        testAudience,
@@ -137,11 +161,12 @@ func newTestEnv(t *testing.T) *testEnv {
 		RefreshTokenTTL: testTTLRefresh,
 		AuthCodeTTL:     testTTLCode,
 	}, ServiceDependencies{
-		Store:   env.store,
-		Agents:  env.catalog,
-		JWT:     jwtManager,
-		Auditor: env.auditor,
-		Logger:  discardLogger(),
+		Store:     env.store,
+		Agents:    env.catalog,
+		JWT:       jwtManager,
+		Auditor:   env.auditor,
+		Logger:    discardLogger(),
+		Telemetry: telemetry,
 	})
 	if err != nil {
 		t.Fatalf("NewService() error = %v", err)

@@ -20,6 +20,6 @@ COPY --from=build /out/gateway /app/gateway
 COPY --from=build /src/configs/policy.example.json /app/configs/policy.example.json
 
 USER 65532:65532
-EXPOSE 8080
+EXPOSE 8080 9090
 
 ENTRYPOINT ["/app/gateway"]
