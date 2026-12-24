@@ -140,33 +140,34 @@ func (r *Redactor) applyPolicyRule(arguments map[string]any, rule RedactionRule)
 	if path == rule.Argument || path == "" {
 		return
 	}
-	segments := strings.Split(path, ".")
-	if len(segments) == 0 {
-		return
-	}
-	current := arguments
-	for _, segment := range segments[:len(segments)-1] {
-		next, ok := current[segment].(map[string]any)
-		if !ok {
+	r.applyPath(arguments, strings.Split(path, "."), rule.Strategy)
+}
+
+// Lists do not consume a path segment: apply the same remaining path to
+// every element, including elements that are lists themselves.
+func (r *Redactor) applyPath(current any, segments []string, strategy string) {
+	switch object := current.(type) {
+	case []any:
+		for _, child := range object {
+			r.applyPath(child, segments, strategy)
+		}
+	case map[string]any:
+		value, exists := object[segments[0]]
+		if !exists {
 			return
 		}
-		current = next
-	}
-	leaf := segments[len(segments)-1]
-	value, exists := current[leaf]
-	if !exists {
-		return
-	}
-
-	switch rule.Strategy {
-	case "remove":
-		delete(current, leaf)
-	case "mask":
-		current[leaf] = maskValue(value)
-	case "hash":
-		current[leaf] = hashValue(r.hashKey, value)
-	default:
-		return
+		if len(segments) > 1 {
+			r.applyPath(value, segments[1:], strategy)
+			return
+		}
+		switch strategy {
+		case "remove":
+			delete(object, segments[0])
+		case "mask":
+			object[segments[0]] = maskValue(value)
+		case "hash":
+			object[segments[0]] = hashValue(r.hashKey, value)
+		}
 	}
 }
 

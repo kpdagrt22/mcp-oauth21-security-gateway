@@ -339,6 +339,7 @@
       "required": ["argument", "strategy"],
       "properties": {
         "argument": {
+          "description": "Dotted path through objects; lists along the path are traversed without consuming a segment.",
           "$ref": "#/$defs/argumentSelector"
         },
         "strategy": {

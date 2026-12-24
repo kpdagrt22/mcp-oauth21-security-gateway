@@ -1,6 +1,7 @@
 package guardrails
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -205,5 +206,38 @@ func TestRedactorValidationAndEdgeCases(t *testing.T) {
 	}
 	if got := redactor.Scrub([]any{"alice@example.com", 5}); len(got.([]any)) != 2 {
 		t.Errorf("Scrub(slice) = %v", got)
+	}
+}
+
+func TestRedactArgumentsTraversesNestedLists(t *testing.T) {
+	t.Parallel()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	redactor, err := NewRedactor(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"customers": []any{
+		map[string]any{"notes": "note-one", "code": "value-one", "private": "private-one", "name": "first"},
+		[]any{nil, 7, map[string]any{"notes": "note-two", "code": "value-two", "private": "private-two"}},
+		map[string]any{"other": "unchanged"},
+		[]any{},
+	}}
+	original := deepCopy(args)
+	got := redactor.RedactArguments(args, []RedactionRule{
+		{Argument: "arguments.customers.notes", Strategy: "mask"},
+		{Argument: "arguments.customers.code", Strategy: "hash"},
+		{Argument: "arguments.customers.private", Strategy: "remove"},
+	})
+	want := map[string]any{"customers": []any{
+		map[string]any{"notes": "****-one", "code": hashValue(key, "value-one"), "name": "first"},
+		[]any{nil, 7, map[string]any{"notes": "****-two", "code": hashValue(key, "value-two")}},
+		map[string]any{"other": "unchanged"},
+		[]any{},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("redacted arguments = %#v, want %#v", got, want)
+	}
+	if !reflect.DeepEqual(args, original) {
+		t.Error("redacting nested lists mutated original arguments")
 	}
 }

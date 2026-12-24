@@ -72,6 +72,14 @@ does not start the server, load its environment configuration, or connect to a
 database. A valid policy exits with status 0; an invalid or unreadable file
 prints an error to standard error and exits with status 1.
 
+### Argument redaction
+
+Redaction rules use dotted paths such as `arguments.customers.notes`.
+When a list occurs along the path, the rule applies to the specified field
+in each object, including objects inside nested lists. Missing fields and
+non-object elements are ignored. The `mask`, `hash` and `remove` strategies
+operate on copies used for traces and logs; the forwarded request is unchanged.
+
 ### Approvers
 
 A person has to sign in and approve each client before it gets a token. List who may approve which agent:

@@ -940,3 +940,38 @@ func TestMCPUpstreamFailuresAndAuditFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPRedactsListFieldsButForwardsOriginal(t *testing.T) {
+	t.Parallel()
+	policyJSON := []byte(`{
+		"version": "1.0",
+		"agents": [{"id":"support-triage","subject":"agent:support-triage","scopes":["mcp:tools:read","mcp:tools:call"],"roles":["support-agent"]}],
+		"tools": {"tickets.read": {
+			"requiredScopes":["mcp:tools:read"],
+			"rules":[{"id":"allow-support","effect":"allow","roles":["support-agent"]}],
+			"redaction":[{"argument":"arguments.customers.notes","strategy":"remove"}]
+		}}
+	}`)
+	env := newMCPTestEnv(t, policyJSON, 4096, nil)
+	body := toolCallBody(t, 1, "tickets.read", map[string]any{
+		"customers": []any{map[string]any{"notes": "internal-note-one", "name": "first"}, []any{map[string]any{"notes": "internal-note-two", "name": "second"}}},
+	})
+	rec := env.post(t, env.token(t, nil), body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body = %q", rec.Code, rec.Body.String())
+	}
+	calls := env.upstream.all()
+	if len(calls) != 1 || calls[0].body != body {
+		t.Fatalf("expected one unchanged upstream request; got %v", calls)
+	}
+	events := env.eventsByType(t, "mcp.tool.completed")
+	if len(events) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(events))
+	}
+	trace := events[0]["trace"].(map[string]any)
+	request := trace["request"].(map[string]any)
+	arguments := request["arguments"].(map[string]any)
+	if got := mustJSON(t, arguments); got != `{"customers":[{"name":"first"},[{"name":"second"}]]}` {
+		t.Errorf("audit arguments = %s; want nested note fields removed", got)
+	}
+}
