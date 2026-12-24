@@ -4,6 +4,8 @@ Clients that follow the MCP authorization spec find the sign-in page by themselv
 
 Tested with Claude Code 2.1.323 and the official TypeScript SDK (`@modelcontextprotocol/sdk` 1.32.3 and `@modelcontextprotocol/client` 2.6.0), against the reference server `@modelcontextprotocol/server-everything` 2.5.0.
 
+**In a hurry?** These examples run everything with one command: [a browser that may only open approved pages](../examples/playwright/README.md) and [GitHub, limited to one repository](../examples/github/README.md).
+
 ## 1. Register the client
 
 The gateway has no dynamic client registration, so add a row to `oauth_clients`. This one fits the [local setup](development.md#manual-docker-compose-quickstart):

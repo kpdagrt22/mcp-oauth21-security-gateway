@@ -35,6 +35,8 @@ The client and the MCP server in the demo are small stand-ins. The gateway, its 
 
 Clean up with `docker compose -f demo/compose.yaml down`.
 
+Next, put it in front of a real server: [a browser that may only open approved pages](examples/playwright/README.md), or [GitHub, limited to one repository](examples/github/README.md).
+
 ## Install
 
 - **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.1.1`

@@ -1,0 +1,10 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	reverse_proxy github:8082 {
+		header_up Authorization "Bearer {$GITHUB_TOKEN}"
+	}
+}

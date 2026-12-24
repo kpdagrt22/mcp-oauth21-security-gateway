@@ -1,0 +1,77 @@
+{
+  "version": "1.0",
+  "agents": [
+    {
+      "id": "page-reader",
+      "subject": "agent:page-reader",
+      "description": "Opens approved pages and reads them.",
+      "scopes": [
+        "mcp:tools:read",
+        "mcp:tools:call"
+      ],
+      "roles": [
+        "reader"
+      ]
+    }
+  ],
+  "tools": {
+    "browser_navigate": {
+      "description": "Open one of the approved pages.",
+      "requiredScopes": [
+        "mcp:tools:call"
+      ],
+      "rules": [
+        {
+          "id": "allow-approved-pages",
+          "effect": "allow",
+          "roles": [
+            "reader"
+          ],
+          "when": {
+            "attribute": "arguments.url",
+            "operator": "in",
+            "value": [
+              "https://example.com/",
+              "https://playwright.dev/"
+            ]
+          }
+        }
+      ],
+      "rateLimit": {
+        "requests": 30,
+        "windowSeconds": 60,
+        "scope": "agent"
+      }
+    },
+    "browser_snapshot": {
+      "description": "Read the open page as text.",
+      "requiredScopes": [
+        "mcp:tools:read"
+      ],
+      "rules": [
+        {
+          "id": "allow-readers",
+          "effect": "allow",
+          "roles": [
+            "reader"
+          ]
+        }
+      ]
+    },
+    "browser_close": {
+      "description": "Close the page.",
+      "requiredScopes": [
+        "mcp:tools:call"
+      ],
+      "rules": [
+        {
+          "id": "allow-readers",
+          "effect": "allow",
+          "roles": [
+            "reader"
+          ]
+        }
+      ]
+    }
+  }
+}

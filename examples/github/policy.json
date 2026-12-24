@@ -1,0 +1,144 @@
+{
+  "version": "1.0",
+  "agents": [
+    {
+      "id": "repo-triage",
+      "subject": "agent:repo-triage",
+      "description": "Triages issues in one repository.",
+      "scopes": [
+        "mcp:tools:read",
+        "mcp:tools:call"
+      ],
+      "roles": [
+        "triage"
+      ],
+      "attributes": {
+        "owner": "octocat",
+        "repo": "Hello-World"
+      }
+    }
+  ],
+  "tools": {
+    "list_issues": {
+      "description": "List issues of the agent's own repository.",
+      "requiredScopes": [
+        "mcp:tools:read"
+      ],
+      "rules": [
+        {
+          "id": "allow-own-repository",
+          "effect": "allow",
+          "roles": [
+            "triage"
+          ],
+          "when": {
+            "all": [
+              {
+                "attribute": "agent.attributes.owner",
+                "operator": "equals",
+                "valueFrom": "arguments.owner"
+              },
+              {
+                "attribute": "agent.attributes.repo",
+                "operator": "equals",
+                "valueFrom": "arguments.repo"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "issue_read": {
+      "description": "Read an issue of the agent's own repository.",
+      "requiredScopes": [
+        "mcp:tools:read"
+      ],
+      "rules": [
+        {
+          "id": "allow-own-repository",
+          "effect": "allow",
+          "roles": [
+            "triage"
+          ],
+          "when": {
+            "all": [
+              {
+                "attribute": "agent.attributes.owner",
+                "operator": "equals",
+                "valueFrom": "arguments.owner"
+              },
+              {
+                "attribute": "agent.attributes.repo",
+                "operator": "equals",
+                "valueFrom": "arguments.repo"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "get_file_contents": {
+      "description": "Read files of the agent's own repository.",
+      "requiredScopes": [
+        "mcp:tools:read"
+      ],
+      "rules": [
+        {
+          "id": "allow-own-repository",
+          "effect": "allow",
+          "roles": [
+            "triage"
+          ],
+          "when": {
+            "all": [
+              {
+                "attribute": "agent.attributes.owner",
+                "operator": "equals",
+                "valueFrom": "arguments.owner"
+              },
+              {
+                "attribute": "agent.attributes.repo",
+                "operator": "equals",
+                "valueFrom": "arguments.repo"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "add_issue_comment": {
+      "description": "Comment on an issue of the agent's own repository.",
+      "requiredScopes": [
+        "mcp:tools:call"
+      ],
+      "rules": [
+        {
+          "id": "allow-own-repository",
+          "effect": "allow",
+          "roles": [
+            "triage"
+          ],
+          "when": {
+            "all": [
+              {
+                "attribute": "agent.attributes.owner",
+                "operator": "equals",
+                "valueFrom": "arguments.owner"
+              },
+              {
+                "attribute": "agent.attributes.repo",
+                "operator": "equals",
+                "valueFrom": "arguments.repo"
+              }
+            ]
+          }
+        }
+      ],
+      "rateLimit": {
+        "requests": 10,
+        "windowSeconds": 3600,
+        "scope": "agent"
+      }
+    }
+  }
+}
