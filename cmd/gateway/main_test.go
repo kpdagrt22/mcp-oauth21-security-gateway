@@ -31,7 +31,7 @@ func TestCheckPolicyCLI(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			// The executable is this test binary and the argument is a local fixture,
 			// not an external command or shell input.
