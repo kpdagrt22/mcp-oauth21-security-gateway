@@ -37,6 +37,7 @@ const startupTimeout = 30 * time.Second
 
 func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	hashPasswordFlag := flag.Bool("hash-password", false, "read a password from standard input, print its bcrypt hash and exit")
 	var policyPath string
 	var checkPolicy bool
 	flag.Func("check-policy", "validate the specified policy file and exit", func(path string) error {
@@ -49,7 +50,18 @@ func main() {
 		fmt.Println(version)
 		return
 	}
-
+	if *hashPasswordFlag {
+		password, err := readPassword(os.Stdin)
+		if err == nil {
+			var hash string
+			if hash, err = hashPassword(password); err == nil {
+				fmt.Println(hash)
+				return
+			}
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if checkPolicy {
 		if _, err := policy.LoadFile(policyPath); err != nil {
 			fmt.Fprintln(os.Stderr, err)

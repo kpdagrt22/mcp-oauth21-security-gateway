@@ -89,10 +89,10 @@ A person has to sign in and approve each client before it gets a token. List who
 Create the hash without putting the password in your shell history:
 
 ```bash
-docker run --rm -it httpd:2.4-alpine htpasswd -nBC 12 alice
+mcp-gateway -hash-password
 ```
 
-Copy the part after `alice:` into `password_hash`. The bcrypt cost must be between 10 and 14. In a Compose file, write every `$` as `$$`. Agent IDs must exist in the policy file, or the gateway does not start.
+Type the password when asked, then copy the printed line into `password_hash`. The bcrypt cost must be between 10 and 14. In a Compose file, write every `$` as `$$`. Agent IDs must exist in the policy file, or the gateway does not start.
 
 Use a long random password: there is no MFA. Sign-in attempts are limited to 10 per username, then one every 10 seconds. Removing an approver does not revoke the sessions they approved.
 
