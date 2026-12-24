@@ -39,7 +39,7 @@ Next, put it in front of a real server: [a browser that may only open approved p
 
 ## Install
 
-- **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.1.1`
+- **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.2.0`
 - **Binaries** for Linux, macOS and Windows: [releases](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/releases)
 
 The gateway needs PostgreSQL, a policy file and a few [settings](docs/reference.md#configuration). [Development](docs/development.md) has a complete local setup.

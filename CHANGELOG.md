@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+The first release with outside contributions. Thank you, @AnkitPorwal04, @sivapriya874, @haseemajaz and @loaff123!
+
+**Before you upgrade:** the gateway now refuses to start if `GATEWAY_HTTP_WRITE_TIMEOUT` is not longer than `GATEWAY_UPSTREAM_TIMEOUT`. With such settings, clients lost the connection on slow tool calls. The defaults are fine.
+
+- **Check a policy file without starting the gateway:** `-check-policy <file>`, for example in CI. (#15)
+- **Hash an approver password:** `-hash-password`, without Docker or `htpasswd`. (#25)
+- **Redaction rules reach inside lists.** Before, a rule for a field inside a list did nothing, so the field stayed in the encrypted audit record. (#28)
+- **Two examples that start with one command:** a browser that may only open approved pages, and GitHub limited to one repository. (#16)
+- **Uppercase letters in policy tool names,** such as `getUser`. (#27)
+- **`greaterThan` and `lessThan` in policy conditions.** Write limits as `allow` rules with `lessThan`; the reference explains why. (#29)
+
 ## 0.1.1
 
 A security fix. Everyone should upgrade from 0.1.0.
