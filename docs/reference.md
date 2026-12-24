@@ -80,6 +80,33 @@ in each object, including objects inside nested lists. Missing fields and
 non-object elements are ignored. The `mask`, `hash` and `remove` strategies
 operate on copies used for traces and logs; the forwarded request is unchanged.
 
+### Numeric policy conditions
+
+A policy condition can use `greaterThan` or `lessThan` to compare a
+numeric agent attribute or argument with a numeric constant (`value`) or
+another argument (`valueFrom`), for example:
+
+```json
+{
+  "attribute": "arguments.amount",
+  "operator": "lessThan",
+  "value": 100.5
+}
+```
+
+The comparisons are strict (equal values do not match). Missing operands
+and non-numeric runtime values, including numeric strings, never match;
+a literal `value` must be a JSON number at policy load time.
+
+For an upper limit, put `lessThan` in an `allow` rule (and make sure
+no other allow rule grants access without the limit). If there is no
+matching allow rule, the gateway denies the call. A `deny` rule using
+`greaterThan` alone is not a safe limit: missing operands, strings
+such as `"1000"`, and numbers outside the exact conversion range
+(for example, `1e1000001`) do not match, so another allow rule could
+still permit the call. An amount equal to the limit also does not match
+`lessThan`.
+
 ### Approvers
 
 A person has to sign in and approve each client before it gets a token. List who may approve which agent:

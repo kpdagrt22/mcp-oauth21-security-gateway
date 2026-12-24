@@ -342,3 +342,73 @@ func TestExplicitDenyOverridesAllowRegardlessOfOrder(t *testing.T) {
 		t.Fatalf("role matching evaluation = %+v, want allowed", roleAllowed)
 	}
 }
+
+func TestLoadAndAuthorizeNumericConditions(t *testing.T) {
+	t.Parallel()
+	for _, operator := range []string{"greaterThan", "lessThan"} {
+		for _, operand := range []map[string]any{{"value": 100.5}, {"valueFrom": "arguments.limit"}} {
+			doc := decodeExample(t)
+			tool := doc["tools"].(map[string]any)["tickets.read"].(map[string]any)
+			rule := tool["rules"].([]any)[0].(map[string]any)
+			when := map[string]any{"attribute": "arguments.amount", "operator": operator}
+			for k, v := range operand {
+				when[k] = v
+			}
+			rule["when"] = when
+			p, err := Load(encodePolicy(t, doc))
+			if err != nil {
+				t.Errorf("load %s %v: %v", operator, operand, err)
+				continue
+			}
+			for _, amount := range []float64{100.4, 100.5, 100.6} {
+				args := map[string]any{"amount": amount, "limit": 100.5}
+				want := operator == "greaterThan" && amount > 100.5 || operator == "lessThan" && amount < 100.5
+				if got := p.Authorize("support-triage", []string{"mcp:tools:read"}, "tickets.read", args); got.Allowed != want {
+					t.Errorf("%s %v amount %v: allowed %v, want %v", operator, operand, amount, got.Allowed, want)
+				}
+			}
+			for _, bad := range []any{"100", true, nil, []any{1}} {
+				delete(when, "valueFrom")
+				when["value"] = bad
+				if _, err := Load(encodePolicy(t, doc)); err == nil {
+					t.Errorf("load %s accepted nonnumeric operand %#v", operator, bad)
+				}
+			}
+		}
+	}
+}
+
+func TestNumericUpperLimitFailsClosed(t *testing.T) {
+	t.Parallel()
+	doc := decodeExample(t)
+	tool := doc["tools"].(map[string]any)["tickets.read"].(map[string]any)
+	rule := tool["rules"].([]any)[0].(map[string]any)
+	rule["when"] = map[string]any{
+		"attribute": "arguments.amount",
+		"operator":  "lessThan",
+		"value":     100.5,
+	}
+	p, err := Load(encodePolicy(t, doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want bool
+	}{
+		{"below limit", map[string]any{"amount": json.Number("100.4")}, true},
+		{"equal", map[string]any{"amount": json.Number("100.5")}, false},
+		{"above", map[string]any{"amount": json.Number("100.6")}, false},
+		{"missing", map[string]any{}, false},
+		{"numeric text", map[string]any{"amount": "1000"}, false},
+		{"unrepresentable exponent", map[string]any{"amount": json.Number("1e1000001")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.Authorize("support-triage", []string{"mcp:tools:read"}, "tickets.read", tc.args)
+			if got.Allowed != tc.want {
+				t.Errorf("allowed = %v, want %v (%+v)", got.Allowed, tc.want, got)
+			}
+		})
+	}
+}

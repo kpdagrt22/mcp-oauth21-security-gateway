@@ -150,3 +150,35 @@ func TestNumbersCompareExactly(t *testing.T) {
 		}
 	}
 }
+
+func TestNumericConditionOperators(t *testing.T) {
+	t.Parallel()
+	agent := Agent{Attributes: map[string]any{"limit": json.Number("9007199254740993")}}
+	tests := []struct {
+		name      string
+		condition Condition
+		arguments map[string]any
+		want      bool
+	}{
+		{"greater constant", Condition{Attribute: "arguments.x", Operator: "greaterThan", Value: json.Number("-2.1")}, map[string]any{"x": json.Number("-2.0")}, true},
+		{"less constant", Condition{Attribute: "arguments.x", Operator: "lessThan", Value: 1.1}, map[string]any{"x": 1}, true},
+		{"greater equal", Condition{Attribute: "arguments.x", Operator: "greaterThan", Value: json.Number("1.0")}, map[string]any{"x": 1}, false},
+		{"less equal", Condition{Attribute: "arguments.x", Operator: "lessThan", Value: json.Number("-1.0")}, map[string]any{"x": -1}, false},
+		{"greater false", Condition{Attribute: "arguments.x", Operator: "greaterThan", Value: -1}, map[string]any{"x": -2}, false},
+		{"less false", Condition{Attribute: "arguments.x", Operator: "lessThan", Value: -2}, map[string]any{"x": -1}, false},
+		{"greater valueFrom exact", Condition{Attribute: "agent.attributes.limit", Operator: "greaterThan", ValueFrom: "arguments.nested.x"}, map[string]any{"nested": map[string]any{"x": json.Number("9007199254740992")}}, true},
+		{"less valueFrom", Condition{Attribute: "arguments.x", Operator: "lessThan", ValueFrom: "arguments.y"}, map[string]any{"x": -0.2, "y": -0.1}, true},
+		{"missing left", Condition{Attribute: "arguments.x", Operator: "lessThan", Value: 2}, nil, false},
+		{"missing right", Condition{Attribute: "arguments.x", Operator: "greaterThan", ValueFrom: "arguments.y"}, map[string]any{"x": 1}, false},
+		{"text left", Condition{Attribute: "arguments.x", Operator: "lessThan", Value: 2}, map[string]any{"x": "1"}, false},
+		{"text right", Condition{Attribute: "arguments.x", Operator: "greaterThan", ValueFrom: "arguments.y"}, map[string]any{"x": 2, "y": "1"}, false},
+		{"bool right", Condition{Attribute: "arguments.x", Operator: "greaterThan", ValueFrom: "arguments.y"}, map[string]any{"x": 2, "y": true}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := evalCondition(tt.condition, agent, tt.arguments); got != tt.want {
+				t.Errorf("evalCondition() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

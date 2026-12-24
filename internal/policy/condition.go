@@ -32,7 +32,7 @@ func evalCondition(condition Condition, agent Agent, arguments map[string]any) b
 	}
 
 	switch condition.Operator {
-	case "equals", "notEquals":
+	case "equals", "notEquals", "greaterThan", "lessThan":
 		var right any
 		if condition.ValueFrom != "" {
 			right, ok = resolveArgumentPath(condition.ValueFrom, arguments)
@@ -41,6 +41,18 @@ func evalCondition(condition Condition, agent Agent, arguments map[string]any) b
 		}
 		if !ok {
 			return false
+		}
+		if condition.Operator == "greaterThan" || condition.Operator == "lessThan" {
+			leftNumber, leftOK := numericValue(left)
+			rightNumber, rightOK := numericValue(right)
+			if !leftOK || !rightOK {
+				return false
+			}
+			comparison := leftNumber.Cmp(rightNumber)
+			if condition.Operator == "greaterThan" {
+				return comparison > 0
+			}
+			return comparison < 0
 		}
 		equal := scalarEqual(left, right)
 		if condition.Operator == "equals" {

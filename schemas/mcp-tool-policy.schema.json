@@ -245,6 +245,9 @@
           "$ref": "#/$defs/comparisonCondition"
         },
         {
+          "$ref": "#/$defs/numericComparisonCondition"
+        },
+        {
           "$ref": "#/$defs/membershipCondition"
         },
         {
@@ -269,6 +272,34 @@
         },
         "value": {
           "$ref": "#/$defs/scalarValue"
+        },
+        "valueFrom": {
+          "$ref": "#/$defs/argumentSelector"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["value"]
+        },
+        {
+          "required": ["valueFrom"]
+        }
+      ]
+    },
+    "numericComparisonCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attribute", "operator"],
+      "properties": {
+        "attribute": {
+          "$ref": "#/$defs/selector"
+        },
+        "operator": {
+          "type": "string",
+          "enum": ["greaterThan", "lessThan"]
+        },
+        "value": {
+          "type": "number"
         },
         "valueFrom": {
           "$ref": "#/$defs/argumentSelector"
