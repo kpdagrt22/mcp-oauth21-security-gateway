@@ -267,6 +267,9 @@ func (c Config) Validate() error {
 	if c.UpstreamTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("%s must be greater than zero", envUpstreamTimeout))
 	}
+	if c.HTTP.WriteTimeout > 0 && c.UpstreamTimeout > 0 && c.HTTP.WriteTimeout <= c.UpstreamTimeout {
+		errs = append(errs, fmt.Errorf("%s (%s) must be greater than %s (%s)", envWriteTimeout, c.HTTP.WriteTimeout, envUpstreamTimeout, c.UpstreamTimeout))
+	}
 	if c.MaxRequestBytes <= 0 {
 		errs = append(errs, fmt.Errorf("%s must be greater than zero", envMaxRequestBytes))
 	}

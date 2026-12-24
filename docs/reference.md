@@ -38,7 +38,7 @@ Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` 
 | `GATEWAY_SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown deadline for both listeners |
 | `GATEWAY_HTTP_READ_HEADER_TIMEOUT` | `5s` | Maximum time to read request headers |
 | `GATEWAY_HTTP_READ_TIMEOUT` | `15s` | Maximum time to read the full request |
-| `GATEWAY_HTTP_WRITE_TIMEOUT` | `15s` | Maximum time to write the response |
+| `GATEWAY_HTTP_WRITE_TIMEOUT` | `15s` | Maximum time to write the response (must be greater than `GATEWAY_UPSTREAM_TIMEOUT`) |
 | `GATEWAY_HTTP_IDLE_TIMEOUT` | `60s` | Maximum idle keep-alive time |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | Optional OTLP/HTTP base URL; empty = local no-export tracing |
 | `OTEL_SERVICE_NAME` | `mcp-oauth21-security-gateway` | `service.name` resource attribute |
@@ -51,7 +51,7 @@ Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` 
 | `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers); required in staging/production. Empty refuses every request. |
 | `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | Key identifier stored with encrypted audit rows |
 | `GATEWAY_UPSTREAM_MCP_URL` | `""` | Upstream MCP HTTP(S) endpoint; `/mcp` returns `503` if unset; required in staging/production |
-| `GATEWAY_UPSTREAM_TIMEOUT` | `10s` | Upstream HTTP client timeout |
+| `GATEWAY_UPSTREAM_TIMEOUT` | `10s` | Upstream HTTP client timeout (must be less than `GATEWAY_HTTP_WRITE_TIMEOUT`) |
 | `GATEWAY_MAX_REQUEST_BYTES` | `1048576` | Maximum request and upstream response body size |
 | `GATEWAY_AUTH_CODE_TTL` | `5m` | Authorization code lifetime |
 | `GATEWAY_ACCESS_TOKEN_TTL` | `15m` | Access JWT lifetime |

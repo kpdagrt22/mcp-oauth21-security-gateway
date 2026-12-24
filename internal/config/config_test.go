@@ -285,3 +285,93 @@ func TestValidateReportsAllUnsafeSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteTimeoutMustExceedUpstreamTimeout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		env            map[string]string
+		wantErr        bool
+		wantErrContain []string
+		wantErrExclude []string
+	}{
+		{
+			name:    "defaults are valid",
+			env:     nil,
+			wantErr: false,
+		},
+		{
+			name: "write timeout longer than upstream timeout",
+			env: map[string]string{
+				envUpstreamTimeout: "60s",
+				envWriteTimeout:    "65s",
+			},
+			wantErr: false,
+		},
+		{
+			name: "write timeout equal to upstream timeout",
+			env: map[string]string{
+				envUpstreamTimeout: "15s",
+				envWriteTimeout:    "15s",
+			},
+			wantErr:        true,
+			wantErrContain: []string{envWriteTimeout, envUpstreamTimeout},
+		},
+		{
+			name: "write timeout shorter than explicit upstream timeout",
+			env: map[string]string{
+				envUpstreamTimeout: "60s",
+			},
+			wantErr:        true,
+			wantErrContain: []string{envWriteTimeout, envUpstreamTimeout},
+		},
+		{
+			name: "explicit write timeout shorter than default upstream timeout",
+			env: map[string]string{
+				envWriteTimeout: "5s",
+			},
+			wantErr:        true,
+			wantErrContain: []string{envWriteTimeout, envUpstreamTimeout},
+		},
+		{
+			name: "non-positive write timeout reports only positive requirement",
+			env: map[string]string{
+				envWriteTimeout: "0s",
+			},
+			wantErr:        true,
+			wantErrContain: []string{envWriteTimeout},
+			wantErrExclude: []string{envUpstreamTimeout},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := load(mapLookup(test.env))
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("load() error = nil, want error containing %v", test.wantErrContain)
+				}
+				for _, want := range test.wantErrContain {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("load() error = %q, want it to contain %q", err, want)
+					}
+				}
+				for _, unwanted := range test.wantErrExclude {
+					if strings.Contains(err.Error(), unwanted) {
+						t.Errorf("load() error = %q, want it not to contain %q", err, unwanted)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load() error = %v, want nil", err)
+			}
+			if got.HTTP.WriteTimeout <= got.UpstreamTimeout {
+				t.Fatalf("HTTP.WriteTimeout (%s) <= UpstreamTimeout (%s)", got.HTTP.WriteTimeout, got.UpstreamTimeout)
+			}
+		})
+	}
+}
