@@ -40,6 +40,7 @@ Next, put it in front of a real server: [a browser that may only open approved p
 ## Install
 
 - **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.2.0`
+- **Kubernetes:** a [Helm chart](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - **Binaries** for Linux, macOS and Windows: [releases](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/releases)
 
 The gateway needs PostgreSQL, a policy file and a few [settings](docs/reference.md#configuration). [Development](docs/development.md) has a complete local setup.
@@ -90,6 +91,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 - [Architecture and threat model](docs/architecture.md), with the decision records
 - [API, configuration and observability reference](docs/reference.md)
 - [Development: step-by-step `curl` flow, tests and CI](docs/development.md)
+- [Deploying on Kubernetes with Helm](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - [Deploying on AWS with Terraform](docs/deploy-aws.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)

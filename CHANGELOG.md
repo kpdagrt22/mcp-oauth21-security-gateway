@@ -4,6 +4,7 @@
 
 - **`tools/list` shows an agent only the tools that the policy can allow it.** Before, it showed every tool of the MCP server.
 - **Disabling a client ends its sessions.** With `enabled = false` in `oauth_clients`, a client could not get a new approval, but could keep refreshing a session that it already had. The same applies now when a client is given to another agent. Access tokens that are already issued still work until they expire, 15 minutes by default.
+- **A Helm chart for Kubernetes,** published with each release.
 
 ## 0.2.0
 

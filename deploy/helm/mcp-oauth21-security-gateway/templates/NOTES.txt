@@ -1,0 +1,10 @@
+The gateway has to be reachable at {{ .Values.issuer }}, because clients
+get this address from it.
+
+If its pods do not start, look at the log. The gateway refuses to start with
+missing or wrong settings and says which:
+
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "gateway.fullname" . }}
+
+Next, register a client:
+https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/connect-a-client.md

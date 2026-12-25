@@ -1,0 +1,49 @@
+# The parts of the chart that the test cluster does not have the software for.
+# scripts/test-chart.sh only checks them against their schemas.
+externalSecret:
+  enabled: true
+  secretStoreRef:
+    name: store
+  keys:
+    GATEWAY_DATABASE_URL: gateway/database-url
+    GATEWAY_JWT_PRIVATE_KEY: gateway/jwt-private-key
+    GATEWAY_TRACE_KEK: gateway/trace-kek
+    GATEWAY_APPROVERS: gateway/approvers
+autoscaling:
+  enabled: true
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    example.com/key: value
+  tls:
+    - hosts: [gateway.example.com]
+      secretName: gateway-tls
+serviceMonitor:
+  enabled: true
+  labels:
+    release: prometheus
+imagePullSecrets:
+  - name: registry
+podAnnotations:
+  example.com/key: value
+podLabels:
+  example.com/key: value
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - key: dedicated
+    operator: Exists
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: mcp-oauth21-security-gateway
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway

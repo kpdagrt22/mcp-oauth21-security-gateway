@@ -1,0 +1,43 @@
+{{- with .Values.networkPolicy }}
+{{- if .enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gateway.fullname" $ }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gateway.selectorLabels" $ | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  # An empty list of peers would mean everybody, so empty lists make no rule.
+  {{- if or .clients .metrics }}
+  ingress:
+    {{- with .clients }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 8080
+    {{- end }}
+    {{- with .metrics }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9090
+    {{- end }}
+  {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+    {{- with .egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

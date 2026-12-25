@@ -1,0 +1,32 @@
+# For scripts/test-chart.sh
+issuer: http://gateway-mcp-oauth21-security-gateway:8080
+upstreamUrl: http://upstream:9000/mcp
+image:
+  repository: mcp-gateway
+  tag: chart-test
+replicaCount: 2
+podDisruptionBudget:
+  enabled: true
+networkPolicy:
+  enabled: true
+  clients:
+    - podSelector:
+        matchLabels:
+          app: demo
+  metrics:
+    - podSelector:
+        matchLabels:
+          app: monitoring
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: upstream
+      ports:
+        - port: 9000
