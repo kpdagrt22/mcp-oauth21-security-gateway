@@ -48,6 +48,9 @@ func TestAuthorizeGetShowsConsentWithoutIssuingCode(t *testing.T) {
 			t.Errorf("consent page does not show %q", want)
 		}
 	}
+	if strings.Contains(body, ` aria-invalid="true"`) || strings.Contains(body, `aria-describedby="sign-in-error"`) || strings.Contains(body, `id="sign-in-error"`) {
+		t.Error("initial consent marks fields as invalid or describes a nonexistent error")
+	}
 	if strings.Contains(body, "<script>") || strings.Contains(body, testApproverPassword) {
 		t.Error("consent page contains unescaped input or the password")
 	}
@@ -98,6 +101,17 @@ func TestAuthorizePostRejectsMissingOrWrongSignIn(t *testing.T) {
 			if test.wantApprover == "" {
 				return
 			}
+			body := rec.Body.String()
+			if !strings.Contains(body, `id="sign-in-error" role="alert"`) {
+				t.Error("sign-in error has no associated accessible alert ID")
+			}
+			for _, field := range []string{"username", "password"} {
+				_, input, found := strings.Cut(body, `<input name="`+field+`"`)
+				input, _, _ = strings.Cut(input, ">")
+				if !found || !strings.Contains(input, `aria-invalid="true"`) || !strings.Contains(input, `aria-describedby="sign-in-error"`) {
+					t.Errorf("failed sign-in does not associate %s with the error", field)
+				}
+			}
 			events := env.auditor.eventsByType("oauth.authorize.sign_in_failed")
 			if len(events) != 1 || events[0].trace.(map[string]any)["approver"] != test.wantApprover {
 				t.Errorf("sign-in failure audit events = %+v, want approver %q", events, test.wantApprover)
@@ -117,6 +131,13 @@ func TestAuthorizePostTooManyAttempts(t *testing.T) {
 	rec := postAuthorize(t, env, approvalForm(validAuthorizeRequest()))
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "10" {
 		t.Fatalf("status = %d, Retry-After %q; want 429 and 10", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `id="sign-in-error" role="alert"`) || strings.Count(body, `aria-describedby="sign-in-error"`) != 2 {
+		t.Error("rate-limit retry does not associate fields with the alert")
+	}
+	if strings.Contains(body, ` aria-invalid="true"`) {
+		t.Error("rate-limit retry incorrectly marks credentials invalid")
 	}
 }
 
