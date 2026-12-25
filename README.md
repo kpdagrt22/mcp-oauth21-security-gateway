@@ -77,7 +77,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 
 - **Password sign-in only.** Approvers are listed in an environment variable. There is no single sign-on or MFA yet.
 - **Clients are registered by hand** in the `oauth_clients` table. Clients that only support dynamic registration cannot connect.
-- **Tools only.** Resources, prompts and other MCP methods are refused. `tools/list` is not filtered by policy.
+- **Tools only.** Resources, prompts and other MCP methods are refused.
 - **One answer per request.** Progress updates and requests from the server to the client are dropped.
 - **Rate limits are held in memory,** so each replica counts separately.
 - **Audit keys come from an environment variable.** There is no KMS key wrapper yet.

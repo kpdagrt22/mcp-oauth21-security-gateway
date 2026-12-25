@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`tools/list` shows an agent only the tools that the policy can allow it.** Before, it showed every tool of the MCP server.
+
 ## 0.2.0
 
 The first release with outside contributions. Thank you, @AnkitPorwal04, @sivapriya874, @haseemajaz and @loaff123!

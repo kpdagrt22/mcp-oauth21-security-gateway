@@ -975,3 +975,55 @@ func TestMCPRedactsListFieldsButForwardsOriginal(t *testing.T) {
 		t.Errorf("audit arguments = %s; want nested note fields removed", got)
 	}
 }
+
+func TestMCPToolsListShowsOnlyCallableTools(t *testing.T) {
+	t.Parallel()
+
+	const list = `{"jsonrpc":"2.0","id":1,"result":{"tools":[` +
+		`{"name":"tickets.read","inputSchema":{"type":"object","maximum":12345678901234567890}},` +
+		`{"name":"billing.refund","inputSchema":{"type":"object"}},` +
+		`{"name":"not.in.policy","inputSchema":{"type":"object"}},` +
+		`{"name":"tickets.update","inputSchema":{"type":"object"}}],` +
+		`"nextCursor":"page-2","ttlMs":60000,"cacheScope":"public"}}`
+	tests := []struct {
+		name, contentType, response, scope string
+		wantStatus                         int
+		want                               string
+	}{
+		{"json", "application/json", list, "mcp:tools:read mcp:tools:call", http.StatusOK,
+			`{"id":1,"jsonrpc":"2.0","result":{"cacheScope":"private","nextCursor":"page-2","tools":[` +
+				`{"name":"tickets.read","inputSchema":{"type":"object","maximum":12345678901234567890}},` +
+				`{"name":"tickets.update","inputSchema":{"type":"object"}}],"ttlMs":60000}}`},
+		{"event stream", "text/event-stream", "data: " + list + "\n\n", "mcp:tools:call", http.StatusOK,
+			`{"id":1,"jsonrpc":"2.0","result":{"cacheScope":"private","nextCursor":"page-2","tools":[` +
+				`{"name":"tickets.update","inputSchema":{"type":"object"}}],"ttlMs":60000}}`},
+		{"nothing left", "application/json", `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"billing.refund"}]}}`,
+			"mcp:tools:read", http.StatusOK, `{"id":1,"jsonrpc":"2.0","result":{"tools":[]}}`},
+		{"error", "application/json", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"broken"}}`,
+			"mcp:tools:read", http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"broken"}}`},
+		{"tools is not a list", "application/json", `{"jsonrpc":"2.0","id":1,"result":{"tools":{"name":"billing.refund"}}}`,
+			"mcp:tools:read", http.StatusBadGateway, ""},
+		{"tool without an object", "application/json", `{"jsonrpc":"2.0","id":1,"result":{"tools":["billing.refund"]}}`,
+			"mcp:tools:read", http.StatusBadGateway, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			env := newMCPTestEnv(t, nil, 4096, func(w http.ResponseWriter, _ []byte) {
+				w.Header().Set("Content-Type", test.contentType)
+				_, _ = io.WriteString(w, test.response)
+			})
+			token := env.token(t, func(claims *oauth.Claims) { claims.Scope = test.scope })
+			rec := env.post(t, token, rpcBody(t, 1, "tools/list", nil))
+			if rec.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%q", rec.Code, test.wantStatus, rec.Body.String())
+			}
+			if test.want != "" && rec.Body.String() != test.want {
+				t.Errorf("body = %s\nwant   %s", rec.Body.String(), test.want)
+			}
+			if strings.Contains(rec.Body.String(), "billing.refund") {
+				t.Error("the response names a tool that the agent may not call")
+			}
+		})
+	}
+}

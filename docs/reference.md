@@ -20,6 +20,7 @@
 ### What `/mcp` forwards
 
 - **Methods:** `initialize`, `server/discover`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, and `tools/call` if the policy allows it. Everything else gets `403 method_denied`.
+- **Tool lists:** `tools/list` leaves out the tools that the policy never lets this agent call. A tool stays in the list if it depends on the arguments. A list marked as cacheable for everybody (`cacheScope`) becomes private.
 - **Request headers:** `Mcp-Session-Id`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, plus trace context. `Authorization`, cookies and all others stay behind.
 - **Mismatched headers:** if `Mcp-Method` or `Mcp-Name` differs from the body, or one of these headers is repeated, the answer is `400` with JSON-RPC error `-32020`. `Mcp-Param-*` values are not compared with the arguments, so the policy does not cover them. The MCP server must reject a mismatch, as the MCP spec requires.
 - **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest.

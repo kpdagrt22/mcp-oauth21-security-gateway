@@ -50,5 +50,5 @@ Look for a setting called "OAuth client ID". A client that only supports dynamic
 | `redirect_uri is not registered for client` | The host or path differs from `redirect_uris`. Check `localhost` against `127.0.0.1`. |
 | The client says the server does not support dynamic registration | No client ID is configured in the client. |
 | The client reports a resource mismatch | The URL in the client differs from `GATEWAY_AUDIENCE`. |
-| `tool_denied` for a tool that is in the list | No policy rule allows it. `tools/list` shows every tool of the server, allowed or not. |
+| `tool_denied` for a tool that is in the list | The policy allows the tool, but not with these arguments. |
 | `method_denied` for resources or prompts | The gateway passes on tools only. |

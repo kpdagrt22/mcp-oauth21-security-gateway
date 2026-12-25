@@ -304,6 +304,18 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid JSON-RPC response.")
 		return
 	}
+	if request.Method == "tools/list" {
+		body, err = filterToolList(body, func(tool string) bool {
+			return s.deps.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), tool)
+		})
+		if err != nil {
+			outcome = "invalid_response"
+			s.deps.Telemetry.MCPDecision("upstream_error")
+			s.logger.WarnContext(ctx, "upstream returned an invalid tool list", "agent_id", principal.Agent.ID, "error", err)
+			problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid tool list.")
+			return
+		}
+	}
 	responseValue, err := guardrails.DecodeJSONValue(body)
 	if err != nil {
 		outcome = "invalid_response"

@@ -80,6 +80,36 @@ func evalCondition(condition Condition, agent Agent, arguments map[string]any) b
 	}
 }
 
+// conditionOutcomes reports whether the condition can match, and whether it can
+// fail to match, when the arguments are not known.
+func conditionOutcomes(condition Condition, agent Agent) (canMatch, canMiss bool) {
+	switch {
+	case len(condition.All) > 0:
+		canMatch = true
+		for _, child := range condition.All {
+			childMatch, childMiss := conditionOutcomes(child, agent)
+			canMatch = canMatch && childMatch
+			canMiss = canMiss || childMiss
+		}
+		return canMatch, canMiss
+	case len(condition.Any) > 0:
+		canMiss = true
+		for _, child := range condition.Any {
+			childMatch, childMiss := conditionOutcomes(child, agent)
+			canMatch = canMatch || childMatch
+			canMiss = canMiss && childMiss
+		}
+		return canMatch, canMiss
+	case strings.HasPrefix(condition.Attribute, "arguments."):
+		return true, true
+	}
+	if _, ok := resolveSelector(condition.Attribute, agent, nil); ok && condition.ValueFrom != "" {
+		return true, true
+	}
+	matches := evalCondition(condition, agent, nil)
+	return matches, !matches
+}
+
 func resolveSelector(selector string, agent Agent, arguments map[string]any) (any, bool) {
 	switch {
 	case strings.HasPrefix(selector, "agent.attributes."):
