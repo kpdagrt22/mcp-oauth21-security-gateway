@@ -33,7 +33,7 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("audit", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprint(stderr, auditUsage)
+		_, _ = fmt.Fprint(stderr, auditUsage)
 		flags.PrintDefaults()
 	}
 	var filter store.AuditFilter
@@ -85,7 +85,7 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	problems := 0
 	err = recorder.Export(ctx, out, filter, *tool, func(eventID string, err error) {
 		problems++
-		fmt.Fprintf(stderr, "record %s: %v\n", eventID, err)
+		_, _ = fmt.Fprintf(stderr, "record %s: %v\n", eventID, err)
 	})
 	if err := errors.Join(err, out.Flush()); err != nil {
 		return err
