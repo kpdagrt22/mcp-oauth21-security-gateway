@@ -166,4 +166,5 @@ sequenceDiagram
 - [ADR-002: OAuth 2.1 PKCE and Refresh-Token Rotation](adr/ADR-002-oauth21-pkce-and-refresh-rotation.md)
 - [ADR-003: Envelope Encryption and Append-Only Audit Log](adr/ADR-003-envelope-encryption-and-append-only-audit.md)
 - [ADR-004: Approver Sign-In on the Authorization Endpoint](adr/ADR-004-approver-sign-in.md)
+- [ADR-005: Clients That Describe Themselves](adr/ADR-005-clients-that-describe-themselves.md) (proposed)
 - [ADR template](adr/000-template.md)

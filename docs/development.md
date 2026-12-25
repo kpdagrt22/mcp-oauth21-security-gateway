@@ -173,7 +173,7 @@ configs/policy.example.json         Valid example policy document
 demo/                               Compose file and image for the README demo
 deploy/helm/                        Helm chart and its test files
 deploy/terraform/                   ECS Fargate + RDS + ALB/WAF + Secrets/KMS stack
-docs/adr/                           Architecture Decision Records (ADR-001 to ADR-004)
+docs/adr/                           Architecture Decision Records (ADR-001 to ADR-005)
 internal/audit/                     Encrypted append-only audit recorder
 internal/config/                    Environment config and validation
 internal/contract/                  OpenAPI and policy schema contract tests
