@@ -405,7 +405,14 @@ func TestOAuthDiscoveryAndAuthorizeContract(t *testing.T) {
 	if !ok {
 		t.Fatal("POST /oauth/authorize must accept application/x-www-form-urlencoded")
 	}
-	authorizeRequest := requireSchemaRef(t, doc, formMT.Schema, "#/components/schemas/AuthorizeRequest")
+	forms, _ := formMT.Schema["oneOf"].([]any)
+	if len(forms) != 2 {
+		t.Fatalf("POST /oauth/authorize accepts %d forms, want the password form and the company login form", len(forms))
+	}
+	authorizeRequest := requireSchemaRef(t, doc, forms[0].(map[string]any), "#/components/schemas/AuthorizeRequest")
+	companyDecision := requireSchemaRef(t, doc, forms[1].(map[string]any), "#/components/schemas/CompanyDecision")
+	requireContainsAll(t, "CompanyDecision.required", requireStringList(t, companyDecision, "required"), "ticket", "decision")
+	requireOperation(t, doc, "/oauth/callback", "get")
 	requireContainsAll(t, "AuthorizeRequest.required",
 		requireStringList(t, authorizeRequest, "required"),
 		"response_type", "client_id", "redirect_uri", "resource", "code_challenge", "code_challenge_method",

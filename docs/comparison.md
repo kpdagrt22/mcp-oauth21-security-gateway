@@ -6,10 +6,10 @@ Checked on 23 December 2026 against each project's own documentation. Something 
 
 ## Use something else if
 
-- **You need it in production now.** This is a lab project with one maintainer, no single sign-on and no MFA.
+- **You need it in production now.** This is a lab project with one maintainer, and nobody outside has reviewed it.
 - **You have more than one MCP server.** This gateway sits in front of exactly one.
 - **You need prompts, resources or stdio servers.** Only tools over HTTP pass through.
-- **You already have an identity provider.** The gateways below work with one. This gateway runs its own sign-in.
+- **Your identity provider should decide who may use which server.** Here it signs in the people who approve agents, but a person still approves each client.
 
 ## Consider this one if
 

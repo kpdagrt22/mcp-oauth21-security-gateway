@@ -75,6 +75,7 @@ paths:
         Validates the client, redirect URI, requested scopes, resource indicator,
         and mandatory PKCE S256 challenge, then shows an approver what the client
         is asking for. The page posts the approver's decision back to this path.
+        With the company login, it redirects to the identity provider instead.
       parameters:
         - name: response_type
           in: query
@@ -144,6 +145,14 @@ paths:
             type: string
             format: uri
       responses:
+        '302':
+          description: With the company login, redirect to the identity provider. A cookie keeps the encrypted request.
+          headers:
+            Location:
+              description: The provider's sign-in page.
+              schema:
+                type: string
+                format: uri
         '200':
           description: Sign-in and approval page. No code is issued yet.
           headers:
@@ -178,12 +187,17 @@ paths:
         It redirects with a single-use authorization code bound to the client,
         redirect URI, resource, and PKCE challenge. A denial needs no sign-in and
         redirects with error=access_denied.
+
+        With the company login, only the ticket from the approval page counts. It
+        contains the person and the request that they saw.
       requestBody:
         required: true
         content:
           application/x-www-form-urlencoded:
             schema:
-              $ref: '#/components/schemas/AuthorizeRequest'
+              oneOf:
+                - $ref: '#/components/schemas/AuthorizeRequest'
+                - $ref: '#/components/schemas/CompanyDecision'
       responses:
         '303':
           description: Redirect to the validated redirect URI with a single-use authorization code, or with error=access_denied.
@@ -228,6 +242,61 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /oauth/callback:
+    get:
+      tags: [OAuth]
+      operationId: companySignInCallback
+      summary: Show the approval page to a person who comes back from the company login
+      description: |
+        Exists only with the company login. Checks the state, exchanges the
+        provider's code, verifies the ID token and shows the approval page. It
+        never issues an authorization code.
+      parameters:
+        - name: state
+          in: query
+          required: true
+          description: The value that the gateway sent to the provider.
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: false
+          description: Single-use code of the provider.
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          description: Set by the provider if it refused the sign-in.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Approval page. No code is issued yet.
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          description: The sign-in is too old or was started in another browser.
+          content:
+            text/html:
+              schema:
+                type: string
+        '403':
+          description: The provider or the gateway refused the sign-in, or this person may not approve this agent.
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: Approvers sign in with a password.
+        '502':
+          description: The provider did not answer.
+          content:
+            text/html:
+              schema:
+                type: string
   /oauth/token:
     post:
       tags: [OAuth]
@@ -675,6 +744,18 @@ components:
           type: string
           format: password
           description: Approver's password. Required when decision is approve.
+        decision:
+          type: string
+          enum: [approve, deny]
+      additionalProperties: false
+    CompanyDecision:
+      type: object
+      description: Decision of a person who signed in with the company login.
+      required: [ticket, decision]
+      properties:
+        ticket:
+          type: string
+          description: Encrypted value from the approval page, valid for 5 minutes.
         decision:
           type: string
           enum: [approve, deny]

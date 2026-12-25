@@ -48,6 +48,8 @@ type ServiceDependencies struct {
 	Agents    AgentCatalog
 	JWT       *JWTManager
 	Approvers *Approvers
+	// Company replaces the password sign-in if it is set.
+	Company   *CompanySignIn
 	Auditor   Auditor
 	Logger    *slog.Logger
 	Telemetry *observability.Telemetry
@@ -74,6 +76,7 @@ type Service struct {
 	agents    AgentCatalog
 	jwt       *JWTManager
 	approvers *Approvers
+	company   *CompanySignIn
 	auditor   Auditor
 	logger    *slog.Logger
 	telemetry *observability.Telemetry
@@ -123,6 +126,7 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 		agents:    deps.Agents,
 		jwt:       deps.JWT,
 		approvers: deps.Approvers,
+		company:   deps.Company,
 		auditor:   deps.Auditor,
 		logger:    logger,
 		telemetry: deps.Telemetry,
@@ -181,10 +185,77 @@ func (s *Service) PrepareConsent(ctx context.Context, req AuthorizeRequest) (_ C
 	return ConsentPrompt{ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes}, nil
 }
 
-// Authorize validates the request and the approver's sign-in, then stores a
-// hashed single-use authorization code. The approval must reach the audit log
-// before a code is issued.
-func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (_ AuthorizeResult, err error) {
+// Authorize validates the request and the approver's password, then issues an
+// authorization code.
+func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (AuthorizeResult, error) {
+	return s.authorize(ctx, req, func(ctx context.Context, client store.Client) (map[string]any, error) {
+		if err := s.verifyPassword(ctx, req, client); err != nil {
+			return nil, err
+		}
+		return map[string]any{"approver": req.Username}, nil
+	})
+}
+
+// AuthorizeAs issues an authorization code on behalf of a person who signed in
+// at the company login and approved the request.
+func (s *Service) AuthorizeAs(ctx context.Context, req AuthorizeRequest, who Identity) (AuthorizeResult, error) {
+	return s.authorize(ctx, req, func(ctx context.Context, client store.Client) (map[string]any, error) {
+		return auditIdentity(who), s.checkCompanyApprover(ctx, client, who)
+	})
+}
+
+// prepareCompanyApproval returns what to show a signed-in person, and that
+// person with only the groups that matter here.
+func (s *Service) prepareCompanyApproval(ctx context.Context, req AuthorizeRequest, who Identity) (_ ConsentPrompt, _ Identity, err error) {
+	ctx, span := s.telemetry.Start(ctx, "oauth.authorize", trace.SpanKindServer)
+	defer span.End()
+	defer func() { s.observeAuthorizeError(span, err) }()
+
+	valid, err := s.validateAuthorization(ctx, req)
+	if err != nil {
+		return ConsentPrompt{}, Identity{}, err
+	}
+	who.Groups = s.approvers.knownGroups(who.Groups)
+	if err := s.checkCompanyApprover(ctx, valid.client, who); err != nil {
+		return ConsentPrompt{}, Identity{}, err
+	}
+	return ConsentPrompt{ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes}, who, nil
+}
+
+func (s *Service) checkCompanyApprover(ctx context.Context, client store.Client, who Identity) error {
+	if s.approvers.mayApprove(who, client.AgentID) {
+		return nil
+	}
+	trace := auditIdentity(who)
+	trace["client_id"] = client.ID
+	trace["reason"] = "the account may not approve this agent"
+	s.recordAudit(ctx, "oauth.authorize.sign_in_failed", client.AgentID, trace)
+	return errSignInFailed
+}
+
+// companySignInFailed records a sign-in that the provider or the gateway
+// refused, so that nobody is known yet.
+func (s *Service) companySignInFailed(ctx context.Context, req AuthorizeRequest, cause error) {
+	s.telemetry.OAuthEvent("rejected")
+	s.telemetry.OAuthRejected("access_denied")
+	client, err := s.store.GetClient(ctx, req.ClientID)
+	if err != nil {
+		return
+	}
+	s.recordAudit(ctx, "oauth.authorize.sign_in_failed", client.AgentID, map[string]any{
+		"client_id": client.ID,
+		"approver":  "(unknown)",
+		"reason":    cause.Error(),
+	})
+}
+
+func auditIdentity(who Identity) map[string]any {
+	return map[string]any{"approver": who.Name, "approver_subject": who.Subject, "approver_issuer": who.Issuer}
+}
+
+// authorize stores a hashed single-use authorization code if signIn accepts the
+// approver. The approval must reach the audit log before a code is issued.
+func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, signIn func(context.Context, store.Client) (map[string]any, error)) (_ AuthorizeResult, err error) {
 	ctx, span := s.telemetry.Start(ctx, "oauth.authorize", trace.SpanKindServer)
 	defer span.End()
 	defer func() {
@@ -201,34 +272,18 @@ func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (_ Author
 	client := valid.client
 	now := s.now().UTC()
 
-	if err := s.approvers.verify(ctx, now, req.Username, req.Password, client.AgentID); err != nil {
-		var denied *OAuthError
-		if !errors.As(err, &denied) {
-			return AuthorizeResult{}, fmt.Errorf("oauth: verify approver: %w", err)
-		}
-		// People sometimes type a password into the username field, so an
-		// unknown name is not recorded.
-		username := "(unknown)"
-		if s.approvers.known(req.Username) {
-			username = req.Username
-		}
-		s.recordAudit(ctx, "oauth.authorize.sign_in_failed", client.AgentID, map[string]any{
-			"client_id": client.ID,
-			"approver":  username,
-			"reason":    denied.Description,
-		})
+	approval, err := signIn(ctx, client)
+	if err != nil {
 		return AuthorizeResult{}, err
 	}
+	approval["client_id"] = client.ID
+	approval["scopes"] = valid.scopes
 
 	rawCode, err := s.newOpaqueToken()
 	if err != nil {
 		return AuthorizeResult{}, fmt.Errorf("oauth: generate authorization code: %w", err)
 	}
-	if err := s.auditor.Record(ctx, "oauth.authorize.approved", client.AgentID, map[string]any{
-		"client_id": client.ID,
-		"approver":  req.Username,
-		"scopes":    valid.scopes,
-	}); err != nil {
+	if err := s.auditor.Record(ctx, "oauth.authorize.approved", client.AgentID, approval); err != nil {
 		return AuthorizeResult{}, fmt.Errorf("oauth: audit approval: %w", err)
 	}
 	code := store.AuthCode{
@@ -250,6 +305,29 @@ func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (_ Author
 		Code:        rawCode,
 		RedirectURL: s.redirectWith(valid.redirectURL, req.State, "code", rawCode),
 	}, nil
+}
+
+func (s *Service) verifyPassword(ctx context.Context, req AuthorizeRequest, client store.Client) error {
+	err := s.approvers.verify(ctx, s.now().UTC(), req.Username, req.Password, client.AgentID)
+	if err == nil {
+		return nil
+	}
+	var denied *OAuthError
+	if !errors.As(err, &denied) {
+		return fmt.Errorf("oauth: verify approver: %w", err)
+	}
+	// People sometimes type a password into the username field, so an unknown
+	// name is not recorded.
+	username := "(unknown)"
+	if s.approvers.known(req.Username) {
+		username = req.Username
+	}
+	s.recordAudit(ctx, "oauth.authorize.sign_in_failed", client.AgentID, map[string]any{
+		"client_id": client.ID,
+		"approver":  username,
+		"reason":    denied.Description,
+	})
+	return err
 }
 
 // DenyAuthorization returns the redirect that tells the client its request was

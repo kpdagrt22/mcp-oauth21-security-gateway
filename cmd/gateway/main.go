@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -172,6 +173,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	company, err := newCompanySignIn(ctx, cfg, jwtSeed, logger)
+	if err != nil {
+		return err
+	}
 	oauthService, err := oauth.NewService(oauth.ServiceConfig{
 		Issuer:          cfg.OAuthIssuer,
 		Audience:        cfg.Audience,
@@ -183,6 +188,7 @@ func run(logger *slog.Logger) error {
 		Agents:    policyEngine,
 		JWT:       jwtManager,
 		Approvers: approvers,
+		Company:   company,
 		Auditor:   auditRecorder,
 		Logger:    logger,
 		Telemetry: telemetry,
@@ -315,7 +321,11 @@ func resolveJWTSeed(cfg config.Config, logger *slog.Logger) ([]byte, error) {
 }
 
 func resolveApprovers(cfg config.Config, agents oauth.AgentCatalog, logger *slog.Logger) (*oauth.Approvers, error) {
-	approvers, err := oauth.ParseApprovers(cfg.Approvers)
+	parse := oauth.ParseApprovers
+	if cfg.OIDC.Issuer != "" {
+		parse = oauth.ParseCompanyApprovers
+	}
+	approvers, err := parse(cfg.Approvers)
 	if err != nil {
 		return nil, fmt.Errorf("load GATEWAY_APPROVERS: %w", err)
 	}
@@ -329,6 +339,33 @@ func resolveApprovers(cfg config.Config, agents oauth.AgentCatalog, logger *slog
 		}
 	}
 	return approvers, nil
+}
+
+// newCompanySignIn returns nil if the company login is not configured.
+func newCompanySignIn(ctx context.Context, cfg config.Config, jwtSeed []byte, logger *slog.Logger) (*oauth.CompanySignIn, error) {
+	if cfg.OIDC.Issuer == "" {
+		return nil, nil
+	}
+	key := sha256.Sum256(append([]byte("mcp-oauth21-gateway:company-sign-in-key:v1\x00"), jwtSeed...))
+	company, err := oauth.NewCompanySignIn(oauth.CompanySignInConfig{
+		Issuer:       cfg.OIDC.Issuer,
+		ClientID:     cfg.OIDC.ClientID,
+		ClientSecret: cfg.OIDC.ClientSecret,
+		Scopes:       strings.Fields(cfg.OIDC.Scopes),
+		GroupsClaim:  cfg.OIDC.GroupsClaim,
+		RedirectURL:  strings.TrimRight(cfg.OAuthIssuer, "/") + oauth.CallbackPath,
+		Key:          key[:],
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize company login: %w", err)
+	}
+	// An early warning. The gateway asks again at the next sign-in.
+	go func() {
+		if err := company.Discover(ctx); err != nil && ctx.Err() == nil {
+			logger.Warn("the company login does not answer; nobody can approve an agent until it does", "error", err)
+		}
+	}()
+	return company, nil
 }
 
 func resolveTraceKEK(cfg config.Config, logger *slog.Logger) ([]byte, error) {
