@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type Recorder struct {
 	store     store.AuditStore
 	encryptor *envelope.Encryptor
 	telemetry *observability.Telemetry
+	logger    *slog.Logger
 	now       func() time.Time
 	newID     func() (string, error)
 }
@@ -43,6 +45,15 @@ type RecorderOption func(*Recorder)
 func WithTelemetry(telemetry *observability.Telemetry) RecorderOption {
 	return func(r *Recorder) {
 		r.telemetry = telemetry
+	}
+}
+
+// WithLogger also writes one log line for each stored record, so that a log
+// collector or SIEM can follow the decisions. The line has no arguments and no
+// results.
+func WithLogger(logger *slog.Logger) RecorderOption {
+	return func(r *Recorder) {
+		r.logger = logger
 	}
 }
 
@@ -134,7 +145,32 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceV
 	persistSpan.End()
 	r.telemetry.AuditOperation("persist", "success")
 	span.SetAttributes(attribute.String("audit.outcome", "success"))
+	r.logRecord(ctx, event, traceValue)
 	return nil
+}
+
+// loggedFields are the parts of a trace that go into the log line. Tool names
+// can come from a refused request, so the values are cut to a sane length.
+var loggedFields = []string{"tool", "outcome", "reason", "rule_id", "client_id", "approver"}
+
+const maxLoggedValue = 256
+
+func (r *Recorder) logRecord(ctx context.Context, event store.AuditEvent, traceValue any) {
+	if r.logger == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("event_id", event.EventID),
+		slog.String("event_type", event.EventType),
+		slog.String("agent_id", event.AgentID),
+	}
+	fields, _ := traceValue.(map[string]any)
+	for _, name := range loggedFields {
+		if value, ok := fields[name].(string); ok && value != "" {
+			attrs = append(attrs, slog.String(name, value[:min(len(value), maxLoggedValue)]))
+		}
+	}
+	r.logger.LogAttrs(ctx, slog.LevelInfo, "audit", attrs...)
 }
 
 func recordAuditError(span trace.Span, err error) error {

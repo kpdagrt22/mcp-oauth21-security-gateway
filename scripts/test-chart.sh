@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the Helm chart in a throwaway kind cluster, runs the README demo
 # against it and tries to get around its network policy. Needs Docker, kind,
-# kubectl and Helm.
+# kubectl, Helm and jq.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -59,6 +59,15 @@ kubectl run demo --rm -i --restart=Never --labels=app=demo --image=mcp-gateway-d
   --env="DEMO_GATEWAY_URL=http://${GATEWAY}:8080" --env=DEMO_USERNAME=demo --env=DEMO_PASSWORD=demo-only \
   --env="DEMO_DATABASE_URL=postgres://postgres:test-only@postgres:5432/postgres?sslmode=disable" \
   --command -- /app/demo
+
+step "Read the audit trail"
+kubectl exec "deployment/${GATEWAY}" -- /app/gateway audit -since 1h > "${work}/audit.jsonl"
+jq -r 'select(.trace.tool) | [.event_type, .trace.tool, .trace.reason] | @tsv' "${work}/audit.jsonl"
+denied="$(jq -r 'select(.event_type == "mcp.tool.denied") | .trace.tool' "${work}/audit.jsonl" | sort | xargs)"
+if [[ "${denied}" != "billing.refund tickets.read" ]]; then
+  echo "error: the audit trail has these denied calls: ${denied}" >&2
+  exit 1
+fi
 
 step "Check the network policy"
 kubectl run other --labels=app=other --image="${POSTGRES}" --command -- sleep infinity

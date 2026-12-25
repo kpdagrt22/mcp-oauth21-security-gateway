@@ -3,8 +3,10 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -275,6 +277,34 @@ func (s *Store) GetAuditEvent(ctx context.Context, eventID string) (store.AuditE
 		return store.AuditEvent{}, store.ErrNotFound
 	}
 	return cloneAuditEvent(event), nil
+}
+
+// ListAuditEvents calls visit for each matching audit event, oldest first.
+func (s *Store) ListAuditEvents(ctx context.Context, filter store.AuditFilter, visit func(store.AuditEvent) error) error {
+	s.mu.RLock()
+	var events []store.AuditEvent
+	for _, event := range s.auditEvents {
+		if (filter.Since.IsZero() || !event.OccurredAt.Before(filter.Since)) &&
+			(filter.Until.IsZero() || event.OccurredAt.Before(filter.Until)) &&
+			(filter.AgentID == "" || event.AgentID == filter.AgentID) &&
+			(filter.EventType == "" || event.EventType == filter.EventType) {
+			events = append(events, cloneAuditEvent(event))
+		}
+	}
+	s.mu.RUnlock()
+
+	slices.SortFunc(events, func(a, b store.AuditEvent) int {
+		return cmp.Or(a.OccurredAt.Compare(b.OccurredAt), cmp.Compare(a.EventID, b.EventID))
+	})
+	for _, event := range events {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := visit(event); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Ping verifies the store is reachable.

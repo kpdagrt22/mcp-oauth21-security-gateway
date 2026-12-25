@@ -163,3 +163,7 @@ func (*failingAuditStore) AppendAuditEvent(context.Context, store.AuditEvent) er
 func (*failingAuditStore) GetAuditEvent(context.Context, string) (store.AuditEvent, error) {
 	return store.AuditEvent{}, store.ErrNotFound
 }
+
+func (*failingAuditStore) ListAuditEvents(context.Context, store.AuditFilter, func(store.AuditEvent) error) error {
+	return errors.New("store down")
+}

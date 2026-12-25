@@ -243,6 +243,40 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 	t.Logf("AES-256-GCM envelope round-trip verified: event_id=%s key_id=%s wrapped_dek_bytes=%d ciphertext_bytes=%d",
 		event.EventID, event.KeyID, len(event.WrappedDEK), len(event.Ciphertext))
 
+	// Export in the order of time, with filters.
+	if err := recorder.Record(ctx, "mcp.tool.denied", "billing-bot", map[string]any{"tool": "billing.refund"}); err != nil {
+		t.Fatalf("audit.Record() error = %v", err)
+	}
+	export := func(filter store.AuditFilter, tool string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := recorder.Export(ctx, &out, filter, tool, func(id string, err error) {
+			t.Errorf("Export() problem with %s: %v", id, err)
+		}); err != nil {
+			t.Fatalf("Export() error = %v", err)
+		}
+		return out.String()
+	}
+	all := strings.Split(strings.TrimSpace(export(store.AuditFilter{}, "")), "\n")
+	if len(all) != 2 || !strings.Contains(all[0], "tickets.read") || !strings.Contains(all[1], "billing.refund") {
+		t.Fatalf("Export() = %q, want both records, oldest first", all)
+	}
+	for _, filter := range []store.AuditFilter{
+		{AgentID: "billing-bot"},
+		{EventType: "mcp.tool.denied"},
+		{AgentID: "billing-bot", EventType: "mcp.tool.denied", Since: event.OccurredAt, Until: time.Now().Add(time.Hour)},
+	} {
+		if got := export(filter, ""); got != all[1]+"\n" {
+			t.Errorf("Export(%+v) = %q, want only the denied call", filter, got)
+		}
+	}
+	if got := export(store.AuditFilter{}, "tickets.read"); got != all[0]+"\n" {
+		t.Errorf("Export(tool) = %q, want only the call of tickets.read", got)
+	}
+	if got := export(store.AuditFilter{Until: event.OccurredAt}, "") + export(store.AuditFilter{Since: time.Now().Add(time.Hour)}, ""); got != "" {
+		t.Errorf("Export() outside of the period = %q, want nothing", got)
+	}
+
 	// AES-256-GCM tamper and wrong-AAD failures against the persisted record.
 	tamperedCiphertext := event
 	tamperedCiphertext.Ciphertext = append([]byte(nil), event.Ciphertext...)

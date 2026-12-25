@@ -361,6 +361,39 @@ func (s *Store) GetAuditEvent(ctx context.Context, eventID string) (store.AuditE
 	return event, nil
 }
 
+// ListAuditEvents calls visit for each matching audit record, oldest first.
+func (s *Store) ListAuditEvents(ctx context.Context, filter store.AuditFilter, visit func(store.AuditEvent) error) error {
+	rows, err := s.pool.Query(ctx, `
+		SELECT event_id, agent_id, event_type, occurred_at, key_id,
+		       wrapped_dek, nonce, ciphertext
+		FROM audit_events
+		WHERE ($1::timestamptz IS NULL OR occurred_at >= $1)
+		  AND ($2::timestamptz IS NULL OR occurred_at < $2)
+		  AND ($3::text IS NULL OR agent_id = $3)
+		  AND ($4::text IS NULL OR event_type = $4)
+		ORDER BY occurred_at, event_id`,
+		zeroTimeAsNull(filter.Since), zeroTimeAsNull(filter.Until),
+		nullableString(filter.AgentID), nullableString(filter.EventType),
+	)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var event store.AuditEvent
+		if err := rows.Scan(
+			&event.EventID, &event.AgentID, &event.EventType, &event.OccurredAt,
+			&event.KeyID, &event.WrappedDEK, &event.Nonce, &event.Ciphertext,
+		); err != nil {
+			return mapStoreError(err)
+		}
+		if err := visit(event); err != nil {
+			return err
+		}
+	}
+	return mapStoreError(rows.Err())
+}
+
 // MigrateUp applies all pending embedded migrations.
 func MigrateUp(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
@@ -500,6 +533,13 @@ func execSimpleQuery(ctx context.Context, conn *pgx.Conn, sqlText string) error 
 
 func nullableString(value string) any {
 	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func zeroTimeAsNull(value time.Time) any {
+	if value.IsZero() {
 		return nil
 	}
 	return value
