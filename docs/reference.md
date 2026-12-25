@@ -50,6 +50,11 @@ Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` 
 | `GATEWAY_JWT_PRIVATE_KEY` | `""` | Unpadded base64url 32-byte Ed25519 seed; required in staging/production |
 | `GATEWAY_TRACE_KEK` | `""` | Unpadded base64url 32-byte AES-256 KEK; required in staging/production |
 | `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers); required in staging/production. Empty refuses every request. |
+| `GATEWAY_OIDC_ISSUER` | `""` | Turns on the [company login](#company-login): the issuer URL of the identity provider, exactly as the provider writes it |
+| `GATEWAY_OIDC_CLIENT_ID` | `""` | Client ID of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
+| `GATEWAY_OIDC_CLIENT_SECRET` | `""` | Client secret of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
+| `GATEWAY_OIDC_SCOPES` | `openid email profile` | Scopes to ask the provider for, separated by spaces |
+| `GATEWAY_OIDC_GROUPS_CLAIM` | `groups` | Claim of the ID token that lists a person's groups |
 | `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | Key identifier stored with encrypted audit rows |
 | `GATEWAY_UPSTREAM_MCP_URL` | `""` | Upstream MCP HTTP(S) endpoint; `/mcp` returns `503` if unset; required in staging/production |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `10s` | Upstream HTTP client timeout (must be less than `GATEWAY_HTTP_WRITE_TIMEOUT`) |
@@ -129,7 +134,45 @@ still permit the call. An amount equal to the limit also does not match
 
 ### Approvers
 
-A person has to sign in and approve each client before it gets a token. List who may approve which agent:
+A person has to sign in and approve each client before it gets a token. There are two ways to sign in:
+
+- **[Company login](#company-login)** for teams: the accounts, MFA and groups of your identity provider.
+- **[Passwords](#passwords)** to try the gateway, or if you have no identity provider.
+
+`GATEWAY_APPROVERS` lists who may approve which agent. Agent IDs must exist in the policy file, or the gateway does not start. Removing an approver does not revoke the sessions they approved.
+
+#### Company login
+
+Works with providers that support OpenID Connect. CI signs in through a real [Keycloak](https://www.keycloak.org/); other providers are not tested.
+
+1. Register the gateway at your provider as a web application with a client secret. The redirect URI is the address in `GATEWAY_OAUTH_ISSUER` followed by `/oauth/callback`, for example `https://mcp.example.com/oauth/callback`.
+2. Let the provider put the groups of a person into the **ID token**.
+3. Set `GATEWAY_OIDC_ISSUER`, `GATEWAY_OIDC_CLIENT_ID` and `GATEWAY_OIDC_CLIENT_SECRET`.
+4. List the groups in `GATEWAY_APPROVERS`:
+
+   ```json
+   [
+     { "group": "support-leads", "agents": ["support-triage"] },
+     { "email": "alice@example.com", "agents": ["billing-bot"] }
+   ]
+   ```
+
+| Provider | Issuer | Groups |
+|---|---|---|
+| Keycloak | `https://<host>/realms/<realm>` | Add a "Group Membership" mapper to the client, with the claim name `groups` and "Full group path" off |
+| Entra ID | `https://login.microsoftonline.com/<tenant ID>/v2.0` | Add the groups claim to the ID token, limited to the groups that are assigned to the application. The names are object IDs. |
+| Okta | `https://<name>.okta.com` | Add a groups claim to the application, and `groups` to `GATEWAY_OIDC_SCOPES` |
+| Google | `https://accounts.google.com` | No groups in the ID token, so list people by `email` |
+
+Good to know:
+
+- Signing in approves nothing. The person sees who they are and what the client wants, and has to press "Approve".
+- `email` counts only if the provider sets `email_verified`. Entra ID does not, so use groups there.
+- The audit trail contains the name and the provider's permanent ID of the person (`approver_subject`).
+- Passwords do not work while the company login is on, not even as a fallback. If the provider is down, nobody can approve new clients. Existing sessions continue.
+- Somebody who leaves the company can no longer approve, but the agents that they approved keep their sessions.
+
+#### Passwords
 
 ```json
 [
@@ -147,9 +190,9 @@ Create the hash without putting the password in your shell history:
 mcp-gateway -hash-password
 ```
 
-Type the password when asked, then copy the printed line into `password_hash`. The bcrypt cost must be between 10 and 14. In a Compose file, write every `$` as `$$`. Agent IDs must exist in the policy file, or the gateway does not start.
+Type the password when asked, then copy the printed line into `password_hash`. The bcrypt cost must be between 10 and 14. In a Compose file, write every `$` as `$$`.
 
-Use a long random password: there is no MFA. Sign-in attempts are limited to 10 per username, then one every 10 seconds. Removing an approver does not revoke the sessions they approved.
+Use a long random password: there is no MFA. Sign-in attempts are limited to 10 per username, then one every 10 seconds.
 
 ## Observability Reference
 
@@ -161,7 +204,7 @@ Use a long random password: there is no MFA. Sign-in attempts are limited to 10 
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
 - Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
-- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id` and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id` and `approver`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
+- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id` and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
 
 ### Prometheus metrics
@@ -170,7 +213,7 @@ The metrics server listens only on `GATEWAY_METRICS_ADDR` (default `:9090`) and 
 
 | Metric | Type | Bounded labels | Meaning |
 | --- | --- | --- | --- |
-| `gateway_http_requests_total` | Counter | `method` (`GET`/`POST`/`OTHER`), `route` (`well-known`, `oauth_authorize`, `oauth_token`, `oauth_revoke`, `mcp`, `healthz`, `readyz`, `unmatched`), `status_class` (`2xx`/`3xx`/`4xx`/`5xx`/`other`) | HTTP requests on the public gateway listener |
+| `gateway_http_requests_total` | Counter | `method` (`GET`/`POST`/`OTHER`), `route` (`well-known`, `oauth_authorize`, `oauth_callback`, `oauth_token`, `oauth_revoke`, `mcp`, `healthz`, `readyz`, `unmatched`), `status_class` (`2xx`/`3xx`/`4xx`/`5xx`/`other`) | HTTP requests on the public gateway listener |
 | `gateway_http_request_duration_seconds` | Histogram | `method`, `route` | HTTP latency on the public listener |
 | `gateway_oauth_events_total` | Counter | `event` (`authorize`, `token_issued`, `refresh_rotated`, `refresh_reuse_detected`, `revoked`, `rejected`) | OAuth 2.1 lifecycle events |
 | `gateway_oauth_rejections_total` | Counter | `reason` (bounded OAuth error codes or `other`) | Rejected OAuth requests |

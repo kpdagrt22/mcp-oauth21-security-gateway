@@ -140,6 +140,18 @@ curl -sS 'http://127.0.0.1:19090/metrics' | grep -E '^gateway_'
 
 The `cmd/dev-upstream` server is a loopback-only development mock; for a real MCP server set `GATEWAY_UPSTREAM_MCP_URL` to its HTTPS endpoint. To use a ready-made client instead of `curl`, see [Connect an MCP client](connect-a-client.md). The example policy (`configs/policy.example.json`) permits `tickets.read` for `support-triage` when `agent.attributes.tenant == arguments.tenant`, with argument redaction and rate limiting.
 
+## Company login with a real Keycloak
+
+The tests in `internal/oauth/company_test.go` use a small stand-in for an identity provider. This one clicks through a real Keycloak, as CI does:
+
+```bash
+docker run -d --name keycloak -p 127.0.0.1:18081:8080 \
+  -v "$PWD/internal/oauth/testdata/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro" \
+  quay.io/keycloak/keycloak:26.8.4 start-dev --import-realm
+GATEWAY_TEST_KEYCLOAK_URL=http://127.0.0.1:18081 go test -run TestKeycloak -v ./internal/oauth
+docker rm -f keycloak
+```
+
 ## CI & Security Gates
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs with read-only token permissions and full-length commit-SHA action pins. The `ci` job is required:

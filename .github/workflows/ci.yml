@@ -68,8 +68,16 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      - name: Start Keycloak for the company login test
+        run: |
+          docker run -d --name keycloak -p 127.0.0.1:18081:8080 \
+            -v "$PWD/internal/oauth/testdata/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro" \
+            quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165 \
+            start-dev --import-realm
+
       - name: Run tests with race detector and coverage
         env:
+          GATEWAY_TEST_KEYCLOAK_URL: http://127.0.0.1:18081
           GATEWAY_TEST_DATABASE_URL: postgres://mcp_gateway_dev:localdevpassword@127.0.0.1:5432/mcp_gateway_dev?sslmode=disable
         run: go test -race -cover ./...
 

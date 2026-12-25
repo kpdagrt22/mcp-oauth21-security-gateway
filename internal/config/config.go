@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,11 @@ const (
 	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
 	envTraceKEK             = "GATEWAY_TRACE_KEK"
 	envApprovers            = "GATEWAY_APPROVERS"
+	envOIDCIssuer           = "GATEWAY_OIDC_ISSUER"
+	envOIDCClientID         = "GATEWAY_OIDC_CLIENT_ID"
+	envOIDCClientSecret     = "GATEWAY_OIDC_CLIENT_SECRET" //nolint:gosec // The name of a variable, not a secret.
+	envOIDCScopes           = "GATEWAY_OIDC_SCOPES"
+	envOIDCGroupsClaim      = "GATEWAY_OIDC_GROUPS_CLAIM"
 	envTraceKeyID           = "GATEWAY_TRACE_KEY_ID"
 	envUpstreamMCPURL       = "GATEWAY_UPSTREAM_MCP_URL"
 	envUpstreamTimeout      = "GATEWAY_UPSTREAM_TIMEOUT"
@@ -50,6 +56,8 @@ const (
 	defaultPolicyPath       = "configs/policy.example.json"
 	defaultOAuthIssuer      = "http://localhost:8080"
 	defaultAudience         = "http://localhost:8080/mcp"
+	defaultOIDCScopes       = "openid email profile"
+	defaultOIDCGroupsClaim  = "groups"
 	defaultTraceKeyID       = "local-dev-v1"
 	defaultUpstreamTimeout  = 10 * time.Second
 	defaultMaxRequestBytes  = 1 << 20
@@ -76,6 +84,7 @@ type Config struct {
 	JWTPrivateKey   string
 	TraceKEK        string
 	Approvers       string
+	OIDC            OIDCConfig
 	TraceKeyID      string
 	UpstreamMCPURL  string
 	UpstreamTimeout time.Duration
@@ -83,6 +92,16 @@ type Config struct {
 	AuthCodeTTL     time.Duration
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
+}
+
+// OIDCConfig connects the approval page to the company login. Without an Issuer,
+// approvers sign in with a password.
+type OIDCConfig struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	Scopes       string
+	GroupsClaim  string
 }
 
 // HTTPConfig holds the HTTP server timeout settings.
@@ -111,6 +130,7 @@ func Defaults() Config {
 		PolicyPath:      defaultPolicyPath,
 		OAuthIssuer:     defaultOAuthIssuer,
 		Audience:        defaultAudience,
+		OIDC:            OIDCConfig{Scopes: defaultOIDCScopes, GroupsClaim: defaultOIDCGroupsClaim},
 		TraceKeyID:      defaultTraceKeyID,
 		UpstreamTimeout: defaultUpstreamTimeout,
 		MaxRequestBytes: defaultMaxRequestBytes,
@@ -147,6 +167,11 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envJWTPrivateKey, &cfg.JWTPrivateKey)
 	setString(envTraceKEK, &cfg.TraceKEK)
 	setString(envApprovers, &cfg.Approvers)
+	setString(envOIDCIssuer, &cfg.OIDC.Issuer)
+	setString(envOIDCClientID, &cfg.OIDC.ClientID)
+	setString(envOIDCClientSecret, &cfg.OIDC.ClientSecret)
+	setString(envOIDCScopes, &cfg.OIDC.Scopes)
+	setString(envOIDCGroupsClaim, &cfg.OIDC.GroupsClaim)
 	setString(envTraceKeyID, &cfg.TraceKeyID)
 	setString(envUpstreamMCPURL, &cfg.UpstreamMCPURL)
 
@@ -264,6 +289,7 @@ func (c Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s: %w", envUpstreamMCPURL, err))
 		}
 	}
+	errs = append(errs, c.validateOIDC()...)
 	if c.UpstreamTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("%s must be greater than zero", envUpstreamTimeout))
 	}
@@ -322,6 +348,37 @@ func (c Config) Validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func (c Config) validateOIDC() []error {
+	if c.OIDC.Issuer == "" {
+		if c.OIDC.ClientID != "" || c.OIDC.ClientSecret != "" {
+			return []error{fmt.Errorf("%s is required with %s and %s", envOIDCIssuer, envOIDCClientID, envOIDCClientSecret)}
+		}
+		return nil
+	}
+	var errs []error
+	if err := validateAbsoluteHTTPURL(c.OIDC.Issuer); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", envOIDCIssuer, err))
+	}
+	if c.OIDC.ClientID == "" || c.OIDC.ClientSecret == "" {
+		errs = append(errs, fmt.Errorf("%s and %s are required with %s", envOIDCClientID, envOIDCClientSecret, envOIDCIssuer))
+	}
+	if !slices.Contains(strings.Fields(c.OIDC.Scopes), "openid") {
+		errs = append(errs, fmt.Errorf("%s must contain openid", envOIDCScopes))
+	}
+	if c.OIDC.GroupsClaim == "" {
+		errs = append(errs, fmt.Errorf("%s must not be empty", envOIDCGroupsClaim))
+	}
+	if c.Environment == "staging" || c.Environment == "production" {
+		// Whoever can change the traffic could sign in as anybody.
+		for name, value := range map[string]string{envOIDCIssuer: c.OIDC.Issuer, envOAuthIssuer: c.OAuthIssuer} {
+			if !strings.HasPrefix(value, "https://") {
+				errs = append(errs, fmt.Errorf("%s must use https with the company login in %s", name, c.Environment))
+			}
+		}
+	}
+	return errs
 }
 
 func validateHTTPAddr(addr string) error {

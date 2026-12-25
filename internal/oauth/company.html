@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approve access</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<main>
+{{if .Ticket}}<h1>{{.Prompt.ClientName}} wants to act as {{.Prompt.AgentID}}</h1>
+<p>Approve this only if you started it yourself.</p>
+<dl>
+<dt>Signed in as</dt><dd>{{.Approver}}</dd>
+<dt>Client ID</dt><dd>{{.Request.ClientID}}</dd>
+<dt>Permissions</dt><dd>{{range .Prompt.Scopes}}{{.}}<br>{{end}}</dd>
+<dt>Server</dt><dd>{{.Request.Resource}}</dd>
+<dt>Returns to</dt><dd>{{.Request.RedirectURI}}</dd>
+</dl>
+<form method="post" action="authorize">
+<input type="hidden" name="ticket" value="{{.Ticket}}">
+<button name="decision" value="approve">Approve</button>
+<button name="decision" value="deny">Deny</button>
+</form>
+{{else}}<h1>Nothing was approved</h1>
+<p class="error" role="alert">{{.Error}}</p>
+{{end}}</main>
+</body>
+</html>

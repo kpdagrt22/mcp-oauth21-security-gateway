@@ -177,6 +177,8 @@ func routeLabel(path string) string {
 		return "oauth_authorize"
 	case "/oauth/token":
 		return "oauth_token"
+	case "/oauth/callback":
+		return "oauth_callback"
 	case "/oauth/revoke":
 		return "oauth_revoke"
 	case "/mcp":

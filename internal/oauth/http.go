@@ -33,6 +33,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+protectedResourcePath+"/", h.HandleProtectedResourceMetadata)
 	mux.HandleFunc("GET /oauth/authorize", h.HandleConsent)
 	mux.HandleFunc("POST /oauth/authorize", h.HandleAuthorize)
+	if h.svc.company != nil {
+		mux.HandleFunc("GET "+CallbackPath, h.HandleCallback)
+	}
 	mux.HandleFunc("POST /oauth/token", h.HandleToken)
 	mux.HandleFunc("POST /oauth/revoke", h.HandleRevoke)
 }
@@ -78,6 +81,10 @@ func (h *Handler) HandleConsent(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
+	if h.svc.company != nil {
+		h.beginCompanySignIn(w, r, req)
+		return
+	}
 	writeConsentPage(w, http.StatusOK, prompt, req, "")
 }
 
@@ -86,6 +93,10 @@ func (h *Handler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	form, err := parseOAuthForm(w, r)
 	if err != nil {
 		problem.WriteOAuth(w, http.StatusBadRequest, "invalid_request", "malformed authorization request")
+		return
+	}
+	if h.svc.company != nil {
+		h.handleCompanyDecision(w, r, form)
 		return
 	}
 	req := authorizeRequest(form)
@@ -114,12 +125,9 @@ func (h *Handler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		h.writeError(w, err)
 	default:
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Location", redirectURL)
 		// 303 makes the browser drop the form, so the password never reaches
 		// the client.
-		w.WriteHeader(http.StatusSeeOther)
+		redirectBrowser(w, http.StatusSeeOther, redirectURL)
 	}
 }
 

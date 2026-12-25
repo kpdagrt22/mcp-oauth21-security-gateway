@@ -7,7 +7,7 @@ A Go gateway that sits between AI agents and an MCP server. Agents get short-liv
 [![CI](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Status: a tested lab project, not ready for production.** It has no single sign-on or MFA. Read [the limitations](#limitations) before you expose it to a network.
+> **Status: a tested lab project, not ready for production.** Nobody outside has reviewed it yet. Read [the limitations](#limitations) before you expose it to a network.
 
 ## Try it
 
@@ -66,7 +66,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 
 ## What it does
 
-- **A person approves each agent.** Nobody gets a token until a listed approver signs in and approves that agent.
+- **A person approves each agent.** Nobody gets a token until a listed approver signs in and approves that agent, with their [company login](docs/reference.md#company-login) (OpenID Connect) or a password.
 - **Tokens bound to one agent and one server.** OAuth 2.1 with PKCE `S256`, RFC 8707 audience checks and Ed25519-signed JWTs that expire after 15 minutes.
 - **Stolen refresh tokens stop working.** Every refresh rotates the token. Reusing an old one revokes the whole session, including access tokens already issued.
 - **Works with existing MCP clients.** Claude Code and the official TypeScript SDK find the sign-in page and connect. See [Connect an MCP client](docs/connect-a-client.md).
@@ -76,7 +76,6 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 
 ## Limitations
 
-- **Password sign-in only.** Approvers are listed in an environment variable. There is no single sign-on or MFA yet.
 - **Clients are registered by hand** in the `oauth_clients` table. Clients that only support dynamic registration cannot connect.
 - **Tools only.** Resources, prompts and other MCP methods are refused.
 - **One answer per request.** Progress updates and requests from the server to the client are dropped.

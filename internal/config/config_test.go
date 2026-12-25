@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -282,6 +283,52 @@ func TestValidateReportsAllUnsafeSettings(t *testing.T) {
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate() error = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestCompanyLoginSettings(t *testing.T) {
+	t.Parallel()
+
+	valid := map[string]string{
+		envOIDCIssuer:       "https://login.example.test/realms/company",
+		envOIDCClientID:     "mcp-gateway",
+		envOIDCClientSecret: "secret\n",
+	}
+	cfg, err := load(mapLookup(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := OIDCConfig{
+		Issuer: "https://login.example.test/realms/company", ClientID: "mcp-gateway", ClientSecret: "secret",
+		Scopes: "openid email profile", GroupsClaim: "groups",
+	}
+	if cfg.OIDC != want {
+		t.Errorf("OIDC = %+v, want %+v", cfg.OIDC, want)
+	}
+
+	for name, test := range map[string]struct{ key, value, want string }{
+		"no secret":            {envOIDCClientSecret, "", envOIDCClientSecret},
+		"no issuer":            {envOIDCIssuer, "", envOIDCIssuer + " is required"},
+		"issuer is not a URL":  {envOIDCIssuer, "login.example.test", envOIDCIssuer},
+		"scopes without login": {envOIDCScopes, "email", envOIDCScopes},
+		"empty groups claim":   {envOIDCGroupsClaim, "", envOIDCGroupsClaim},
+	} {
+		env := maps.Clone(valid)
+		env[test.key] = test.value
+		if _, err := load(mapLookup(env)); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, test.want)
+		}
+	}
+
+	env := maps.Clone(valid)
+	env[envEnvironment] = "production"
+	env[envOIDCIssuer] = "http://login.example.test"
+	env[envOAuthIssuer] = "http://mcp.example.test"
+	_, err = load(mapLookup(env))
+	for _, name := range []string{envOIDCIssuer, envOAuthIssuer} {
+		if err == nil || !strings.Contains(err.Error(), name+" must use https") {
+			t.Errorf("production without https: error = %v, want %s", err, name)
 		}
 	}
 }

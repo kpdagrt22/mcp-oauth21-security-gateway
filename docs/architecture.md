@@ -70,6 +70,7 @@ flowchart LR
 | Threat | Control | Evidence |
 | --- | --- | --- |
 | Token requested by someone who only knows a `client_id` | A listed approver must sign in and approve the agent; same answer for every failed sign-in; attempts limited per username; approval audited before the code is issued | `internal/oauth/approvers.go`, `internal/oauth/consent_test.go` |
+| Company login: forged, replayed or foreign ID token; sign-in or approval forced from another website | Signature, issuer, audience, expiry and nonce checked; PKCE and state; the encrypted state is bound to the browser by a cookie; a code is issued only for the encrypted ticket on the page that the signed-in person sees | `internal/oauth/company.go`, `internal/oauth/company_test.go`, `internal/oauth/keycloak_test.go` |
 | Clickjacking or script injection on the approval page | `frame-ancestors 'none'`, no scripts allowed, escaped template, `303` so the browser drops the password | `internal/oauth/consent.go` |
 | Stolen authorization code or token replay | Single-use codes stored only as SHA-256 hashes; replay revokes the issued family and audits `oauth.auth_code.replay` | `internal/oauth/service.go`, `internal/oauth/service_test.go` |
 | PKCE downgrade / public client interception | Only `S256` accepted; 43-char challenge; constant-time verifier check; `plain`/missing PKCE rejected | `internal/oauth/pkce.go`, `internal/oauth/pkce_test.go` |
@@ -167,4 +168,5 @@ sequenceDiagram
 - [ADR-003: Envelope Encryption and Append-Only Audit Log](adr/ADR-003-envelope-encryption-and-append-only-audit.md)
 - [ADR-004: Approver Sign-In on the Authorization Endpoint](adr/ADR-004-approver-sign-in.md)
 - [ADR-005: Clients That Describe Themselves](adr/ADR-005-clients-that-describe-themselves.md) (proposed)
+- [ADR-006: Company Login for Approvers](adr/ADR-006-company-login.md)
 - [ADR template](adr/000-template.md)

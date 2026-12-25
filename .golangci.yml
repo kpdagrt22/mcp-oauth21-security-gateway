@@ -13,3 +13,9 @@ linters:
     - ineffassign
     - staticcheck
     - unused
+  exclusions:
+    rules:
+      # Wants Secure to be a constant. It follows the scheme of the gateway's own
+      # address here, and company_test.go checks it.
+      - path: internal/oauth/company
+        text: G124

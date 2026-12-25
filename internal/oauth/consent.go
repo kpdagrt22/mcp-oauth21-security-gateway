@@ -54,6 +54,10 @@ func writeConsentPage(w http.ResponseWriter, status int, prompt ConsentPrompt, r
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
+	writePage(w, status, body.Bytes())
+}
+
+func writePage(w http.ResponseWriter, status int, body []byte) {
 	header := w.Header()
 	header.Set("Content-Type", "text/html; charset=utf-8")
 	header.Set("Cache-Control", "no-store")
@@ -62,5 +66,5 @@ func writeConsentPage(w http.ResponseWriter, status int, prompt ConsentPrompt, r
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
-	_, _ = w.Write(body.Bytes())
+	_, _ = w.Write(body)
 }

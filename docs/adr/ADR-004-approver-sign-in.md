@@ -1,6 +1,6 @@
 # ADR-004: Approver Sign-In on the Authorization Endpoint
 
-- **Status:** Accepted
+- **Status:** Accepted. [ADR-006](ADR-006-company-login.md) adds sign-in through an identity provider.
 - **Date:** 2026-12-23
 - **Deciders:** @kpdagrt22
 

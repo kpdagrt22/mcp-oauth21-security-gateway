@@ -8,7 +8,8 @@ upstreamUrl: ""
 policy: ""
 
 # The Secret with GATEWAY_DATABASE_URL, GATEWAY_JWT_PRIVATE_KEY, GATEWAY_TRACE_KEK
-# and GATEWAY_APPROVERS. Create it yourself, or let External Secrets do it.
+# and GATEWAY_APPROVERS, and with a company login GATEWAY_OIDC_CLIENT_SECRET.
+# Create it yourself, or let External Secrets do it.
 secretName: gateway-secrets
 externalSecret:
   enabled: false

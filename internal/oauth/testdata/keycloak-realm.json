@@ -1,0 +1,53 @@
+{
+  "realm": "company",
+  "enabled": true,
+  "groups": [{ "name": "support-leads" }, { "name": "everyone" }],
+  "users": [
+    {
+      "username": "alice",
+      "firstName": "Alice",
+      "lastName": "Approver",
+      "email": "alice@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "groups": ["/support-leads", "/everyone"],
+      "credentials": [{ "type": "password", "value": "alice-test-password", "temporary": false }]
+    },
+    {
+      "username": "bob",
+      "firstName": "Bob",
+      "lastName": "Bystander",
+      "email": "bob@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "groups": ["/everyone"],
+      "credentials": [{ "type": "password", "value": "bob-test-password", "temporary": false }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "mcp-gateway",
+      "secret": "keycloak-test-secret",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:*"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}
