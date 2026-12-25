@@ -345,6 +345,19 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 	return validatedAuthorization{client: client, scopes: grantedScopes, redirectURL: redirectURL}, nil
 }
 
+// checkClient refuses a grant if its client was disabled, removed or given to
+// another agent after the approval.
+func (s *Service) checkClient(ctx context.Context, clientID, agentID string) error {
+	client, err := s.store.GetClient(ctx, clientID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("oauth: load client: %w", err)
+	}
+	if err != nil || !client.Enabled || client.AgentID != agentID {
+		return oauthError("invalid_grant", "client is disabled or belongs to another agent")
+	}
+	return nil
+}
+
 // TokenRequest holds inputs for authorization_code and refresh_token grants.
 type TokenRequest struct {
 	GrantType    string
@@ -435,6 +448,9 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 		return TokenResponse{}, oauthError("invalid_grant", "PKCE verification failed")
 	}
 
+	if err := s.checkClient(ctx, code.ClientID, code.AgentID); err != nil {
+		return TokenResponse{}, err
+	}
 	subject, agentScopes, ok := s.agents.AgentForToken(code.AgentID)
 	if !ok || subject != "agent:"+code.AgentID {
 		return TokenResponse{}, oauthError("invalid_grant", "bound agent is no longer registered")
@@ -541,6 +557,9 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 		return TokenResponse{}, oauthError("invalid_target", "resource does not match refresh token")
 	}
 
+	if err := s.checkClient(ctx, existing.ClientID, existing.AgentID); err != nil {
+		return TokenResponse{}, err
+	}
 	subject, agentScopes, ok := s.agents.AgentForToken(existing.AgentID)
 	if !ok || subject != existing.Subject || subject != "agent:"+existing.AgentID {
 		return TokenResponse{}, oauthError("invalid_grant", "bound agent is no longer registered")

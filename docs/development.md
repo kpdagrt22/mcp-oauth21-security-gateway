@@ -142,7 +142,7 @@ The `cmd/dev-upstream` server is a loopback-only development mock; for a real MC
 
 ## CI & Security Gates
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs a single required `ci` check with read-only token permissions and full-length commit-SHA action pins:
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs with read-only token permissions and full-length commit-SHA action pins. The `ci` job is required:
 
 ```text
 Gitleaks (v3.0.0)                 -> secret scanning, no PR comments/artifact upload
@@ -158,6 +158,8 @@ Docker build                      -> distroless image user verified as 65532:655
 README demo                       -> docker compose -f demo/compose.yaml up --build --exit-code-from demo
 ```
 
+The `chart` job runs `scripts/test-chart.sh`, which installs the Helm chart in a kind cluster and runs the README demo against it.
+
 Local equivalents: `gofmt -s -l .`, `go vet ./...`, `go test -race -cover ./...`, `golangci-lint run ./...`, `govulncheck ./...`, `bash scripts/e2e-demo.sh`, `docker build -t mcp-gateway:ci-test .`, and the Terraform targets `make tf-fmt tf-validate tf-lint tf-checkov`.
 
 ## Repository Layout
@@ -169,6 +171,7 @@ cmd/dev-upstream/                   Mock MCP upstream for local demos
 cmd/demo/                           Walkthrough client behind the README demo
 configs/policy.example.json         Valid example policy document
 demo/                               Compose file and image for the README demo
+deploy/helm/                        Helm chart and its test files
 deploy/terraform/                   ECS Fargate + RDS + ALB/WAF + Secrets/KMS stack
 docs/adr/                           Architecture Decision Records (ADR-001 to ADR-005)
 internal/audit/                     Encrypted append-only audit recorder
@@ -184,6 +187,7 @@ internal/server/                    HTTP server, MCP proxy, metrics listener, gr
 internal/store/                     Store interface; memory and PostgreSQL implementations
 migrations/                         Embedded PostgreSQL up/down migrations
 scripts/e2e-demo.sh                 Automated local end-to-end curl demo
+scripts/test-chart.sh               Installs the Helm chart in a kind cluster and tests it
 schemas/                            Embedded Draft 2020-12 policy schema
 ```
 
@@ -191,4 +195,4 @@ schemas/                            Embedded Draft 2020-12 policy schema
 
 1. Add a `## <version>` section to [`CHANGELOG.md`](../CHANGELOG.md). It becomes the release notes. Update the image tag in the README.
 2. After CI passes on `main`, tag that commit: `git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0`.
-3. [`release.yml`](../.github/workflows/release.yml) pushes the image and creates a **draft** release with the binaries. Check the draft, then publish it.
+3. [`release.yml`](../.github/workflows/release.yml) pushes the image and the Helm chart and creates a **draft** release with the binaries. Check the draft, then publish it.

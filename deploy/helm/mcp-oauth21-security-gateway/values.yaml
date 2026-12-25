@@ -1,0 +1,90 @@
+# Required: the public address of the gateway, for example https://mcp.example.com
+issuer: ""
+# The address of the MCP endpoint. Default: the issuer followed by /mcp
+audience: ""
+# Required: the MCP server behind the gateway
+upstreamUrl: ""
+# Required: the policy as JSON, usually with --set-file policy=policy.json
+policy: ""
+
+# The Secret with GATEWAY_DATABASE_URL, GATEWAY_JWT_PRIVATE_KEY, GATEWAY_TRACE_KEK
+# and GATEWAY_APPROVERS. Create it yourself, or let External Secrets do it.
+secretName: gateway-secrets
+externalSecret:
+  enabled: false
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ""
+  # Where the store keeps each value
+  keys:
+    GATEWAY_DATABASE_URL: ""
+    GATEWAY_JWT_PRIVATE_KEY: ""
+    GATEWAY_TRACE_KEK: ""
+    GATEWAY_APPROVERS: ""
+
+# Any other setting from docs/reference.md
+env:
+  GATEWAY_ENV: production
+
+image:
+  repository: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway
+  # Default: the release that the chart belongs to
+  tag: ""
+  # Wins over the tag. Published charts contain the digest of their release.
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Each pod counts rate limits for itself: two pods allow twice as many calls.
+replicaCount: 1
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# For the host name in issuer
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  tls: []
+
+# Only this chart's pods. Everything that is not listed here is blocked, except DNS.
+networkPolicy:
+  enabled: false
+  # Who may use the gateway and who may read the metrics, as a list of peers
+  # (podSelector, namespaceSelector or ipBlock). Empty means nobody.
+  clients: []
+  metrics: []
+  # Rules for the database, the MCP server and, if used, the trace collector
+  egress: []
+
+# Needs the Prometheus Operator
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}

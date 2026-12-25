@@ -1,0 +1,81 @@
+# Helm chart
+
+Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../../../README.md#the-policy-behind-it) and an MCP server that the cluster can reach.
+
+## Install
+
+1. Put the address of the database, `postgres://user:password@host:5432/gateway`, into `database-url.txt` and the [approvers](../../../docs/reference.md#approvers) into `approvers.json`. Then create the Secret:
+
+   ```bash
+   key() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
+
+   kubectl create namespace mcp-gateway
+   kubectl -n mcp-gateway create secret generic gateway-secrets \
+     --from-file=GATEWAY_DATABASE_URL=database-url.txt \
+     --from-literal=GATEWAY_JWT_PRIVATE_KEY="$(key)" \
+     --from-literal=GATEWAY_TRACE_KEK="$(key)" \
+     --from-file=GATEWAY_APPROVERS=approvers.json
+   ```
+
+   Keep a copy of `GATEWAY_TRACE_KEK`: without it, nobody can read the audit trail.
+
+2. Install the chart:
+
+   ```bash
+   helm install gateway oci://ghcr.io/kpdagrt22/charts/mcp-oauth21-security-gateway \
+     --version 0.3.0 --namespace mcp-gateway \
+     --set issuer=https://mcp.example.com \
+     --set upstreamUrl=http://my-mcp-server.tools.svc.cluster.local:8080/mcp \
+     --set-file policy=policy.json
+   ```
+
+3. Make the gateway reachable at the address in `issuer`, with TLS. The chart can create an Ingress for it (`ingress.enabled=true`).
+
+4. [Register a client](../../../docs/connect-a-client.md).
+
+The published chart starts from version 0.3.0. To try it before that, install it from a checkout with `--set image.tag=0.2.0`.
+
+## Good to know
+
+- **Settings:** [`values.yaml`](values.yaml) explains each one. Everything else from the [reference](../../../docs/reference.md#configuration) goes into `env`, for example `--set env.GATEWAY_UPSTREAM_TIMEOUT=12s`.
+- **Several pods work,** because sessions are in the database. Rate limits are not: two pods allow twice as many calls.
+- **A new policy** restarts the pods with `helm upgrade`. If the policy is invalid, the new pods do not start and the old ones keep running.
+- **Changed secrets** need a restart: `kubectl -n mcp-gateway rollout restart deployment`.
+- **Read the audit trail** with `kubectl -n mcp-gateway exec deployment/gateway-mcp-oauth21-security-gateway -- /app/gateway audit -since 24h`. See [the options](../../../docs/reference.md#read-the-audit-trail).
+- **Metrics** have their own Service, so that they are not public when the gateway is. For Prometheus, set `serviceMonitor.enabled=true`.
+- **External Secrets** can fill the Secret instead of step 1, see `externalSecret`.
+
+## Network policy
+
+With `networkPolicy.enabled=true`, only the listed peers reach the gateway, and the gateway reaches only DNS and what you list:
+
+```yaml
+networkPolicy:
+  enabled: true
+  clients:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  metrics:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/16
+      ports:
+        - port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tools
+      ports:
+        - port: 8080
+```
+
+This matters most for the MCP server: an agent that reaches it directly goes around the gateway. Give the MCP server a policy of its own that admits only the gateway's pods.
+
+## Tests
+
+`scripts/test-chart.sh` installs the chart with two pods and a network policy in a [kind](https://kind.sigs.k8s.io/) cluster and runs the demo from the main README against it. CI does this for every pull request. The Ingress, autoscaling, External Secrets and Prometheus parts are only checked against their schemas.

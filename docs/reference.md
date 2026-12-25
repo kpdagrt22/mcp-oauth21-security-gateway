@@ -20,6 +20,7 @@
 ### What `/mcp` forwards
 
 - **Methods:** `initialize`, `server/discover`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, and `tools/call` if the policy allows it. Everything else gets `403 method_denied`.
+- **Tool lists:** `tools/list` leaves out the tools that the policy never lets this agent call. A tool stays in the list if it depends on the arguments. A list marked as cacheable for everybody (`cacheScope`) becomes private.
 - **Request headers:** `Mcp-Session-Id`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, plus trace context. `Authorization`, cookies and all others stay behind.
 - **Mismatched headers:** if `Mcp-Method` or `Mcp-Name` differs from the body, or one of these headers is repeated, the answer is `400` with JSON-RPC error `-32020`. `Mcp-Param-*` values are not compared with the arguments, so the policy does not cover them. The MCP server must reject a mismatch, as the MCP spec requires.
 - **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest.
@@ -71,6 +72,25 @@ The command uses the same validation and compilation as gateway startup, but
 does not start the server, load its environment configuration, or connect to a
 database. A valid policy exits with status 0; an invalid or unreadable file
 prints an error to standard error and exits with status 1.
+
+### Read the audit trail
+
+The audit records are encrypted. This command decrypts and prints them as JSON, one record per line, oldest first:
+
+```sh
+mcp-gateway audit -since 24h -type mcp.tool.denied
+```
+
+```json
+{"event_id":"2f0c…","event_type":"mcp.tool.denied","agent_id":"support-triage","occurred_at":"2026-12-26T09:14:03Z","trace":{"arguments":{"amount":50},"method":"tools/call","outcome":"denied","reason":"no_matching_allow","rule_id":"","tool":"billing.refund"}}
+```
+
+- **Filters:** `-since`, `-until`, `-agent`, `-tool` and `-type`. Times are a duration such as `24h`, or a date such as `2026-12-31T00:00:00Z`.
+- **Settings:** it needs `GATEWAY_DATABASE_URL`, `GATEWAY_TRACE_KEK` and, if you changed it, `GATEWAY_TRACE_KEY_ID`. It only reads, so a read-only database user is enough.
+- **In Kubernetes,** run it in a gateway pod: `kubectl exec deployment/<name> -- /app/gateway audit -since 24h`.
+- **Problems:** it reports records that it cannot decrypt, or whose time or type was changed in the database, and then exits with status 1.
+
+Whoever has the key can read every record, so treat the output like the data itself. Arguments are redacted as the policy says.
 
 ### Argument redaction
 
@@ -141,6 +161,7 @@ Use a long random password: there is no MFA. Sign-in attempts are limited to 10 
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
 - Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
+- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id` and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id` and `approver`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
 
 ### Prometheus metrics

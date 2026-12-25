@@ -36,6 +36,13 @@ var version = "dev"
 const startupTimeout = 30 * time.Second
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "audit" {
+		if err := auditCommand(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "audit:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	hashPasswordFlag := flag.Bool("hash-password", false, "read a password from standard input, print its bcrypt hash and exit")
 	var policyPath string
@@ -142,15 +149,11 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	keyWrapper, err := envelope.NewAESGCMKeyWrapper(cfg.TraceKeyID, traceKEK)
+	encryptor, err := newTraceEncryptor(cfg.TraceKeyID, traceKEK)
 	if err != nil {
-		return fmt.Errorf("initialize trace key wrapper: %w", err)
+		return err
 	}
-	encryptor, err := envelope.NewEncryptor(keyWrapper)
-	if err != nil {
-		return fmt.Errorf("initialize trace encryptor: %w", err)
-	}
-	auditRecorder, err := audit.NewRecorder(persistence, encryptor, audit.WithTelemetry(telemetry))
+	auditRecorder, err := audit.NewRecorder(persistence, encryptor, audit.WithTelemetry(telemetry), audit.WithLogger(logger))
 	if err != nil {
 		return fmt.Errorf("initialize audit recorder: %w", err)
 	}

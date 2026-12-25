@@ -439,3 +439,63 @@ func TestNumericUpperLimitFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestMayCall(t *testing.T) {
+	t.Parallel()
+
+	rules := map[string]string{
+		"always":           `{"id": "allow-all", "effect": "allow"}`,
+		"own-role":         `{"id": "allow-role", "effect": "allow", "roles": ["tester"]}`,
+		"other-role":       `{"id": "allow-role", "effect": "allow", "roles": ["admin"]}`,
+		"own-attribute":    `{"id": "allow-eu", "effect": "allow", "when": {"attribute": "agent.attributes.region", "operator": "equals", "value": "eu"}}`,
+		"other-attribute":  `{"id": "allow-us", "effect": "allow", "when": {"attribute": "agent.attributes.region", "operator": "equals", "value": "us"}}`,
+		"some-arguments":   `{"id": "allow-small", "effect": "allow", "when": {"attribute": "arguments.amount", "operator": "lessThan", "value": 5}}`,
+		"own-region":       `{"id": "allow-own", "effect": "allow", "when": {"attribute": "agent.attributes.region", "operator": "equals", "valueFrom": "arguments.region"}}`,
+		"unset-attribute":  `{"id": "allow-own", "effect": "allow", "when": {"attribute": "agent.attributes.tenant", "operator": "equals", "valueFrom": "arguments.tenant"}}`,
+		"all-possible":     `{"id": "allow", "effect": "allow", "when": {"all": [{"attribute": "agent.attributes.region", "operator": "equals", "value": "eu"}, {"attribute": "arguments.amount", "operator": "lessThan", "value": 5}]}}`,
+		"all-impossible":   `{"id": "allow", "effect": "allow", "when": {"all": [{"attribute": "agent.attributes.region", "operator": "equals", "value": "us"}, {"attribute": "arguments.amount", "operator": "lessThan", "value": 5}]}}`,
+		"any-possible":     `{"id": "allow", "effect": "allow", "when": {"any": [{"attribute": "agent.attributes.region", "operator": "equals", "value": "us"}, {"attribute": "arguments.amount", "operator": "lessThan", "value": 5}]}}`,
+		"denied":           `{"id": "allow", "effect": "allow"}, {"id": "deny", "effect": "deny", "roles": ["tester"]}`,
+		"denied-first":     `{"id": "deny", "effect": "deny"}, {"id": "allow", "effect": "allow"}`,
+		"denied-sometimes": `{"id": "allow", "effect": "allow"}, {"id": "deny", "effect": "deny", "when": {"attribute": "arguments.amount", "operator": "greaterThan", "value": 5}}`,
+		"denied-region":    `{"id": "allow", "effect": "allow"}, {"id": "deny", "effect": "deny", "when": {"any": [{"attribute": "agent.attributes.region", "operator": "equals", "value": "eu"}, {"attribute": "arguments.amount", "operator": "greaterThan", "value": 5}]}}`,
+		"denied-others":    `{"id": "allow", "effect": "allow"}, {"id": "deny", "effect": "deny", "when": {"attribute": "agent.attributes.region", "operator": "equals", "value": "us"}}`,
+	}
+	want := map[string]bool{
+		"always": true, "own-role": true, "own-attribute": true, "some-arguments": true, "own-region": true,
+		"all-possible": true, "any-possible": true, "denied-sometimes": true, "denied-others": true,
+	}
+
+	tools := make([]string, 0, len(rules)+1)
+	for name, rule := range rules {
+		tools = append(tools, `"`+name+`": {"requiredScopes": ["scope:read"], "rules": [`+rule+`]}`)
+	}
+	tools = append(tools, `"other-scope": {"requiredScopes": ["scope:write"], "rules": [{"id": "allow", "effect": "allow"}]}`)
+	p, err := Load([]byte(`{
+		"version": "1.0",
+		"agents": [{
+			"id": "test-agent", "subject": "agent:test-agent",
+			"scopes": ["scope:read", "scope:write"], "roles": ["tester"], "attributes": {"region": "eu"}
+		}],
+		"tools": {` + strings.Join(tools, ",") + `}
+	}`))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	for name := range rules {
+		if got := p.MayCall("test-agent", []string{"scope:read"}, name); got != want[name] {
+			t.Errorf("MayCall(%s) = %v, want %v", name, got, want[name])
+		}
+	}
+	for name, got := range map[string]bool{
+		"missing scope": p.MayCall("test-agent", []string{"scope:read"}, "other-scope"),
+		"unknown tool":  p.MayCall("test-agent", []string{"scope:read"}, "unknown"),
+		"unknown agent": p.MayCall("other-agent", []string{"scope:read"}, "always"),
+		"foreign scope": p.MayCall("test-agent", []string{"scope:read", "admin"}, "always"),
+	} {
+		if got {
+			t.Errorf("MayCall with %s = true, want false", name)
+		}
+	}
+}

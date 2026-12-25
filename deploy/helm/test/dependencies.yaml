@@ -1,0 +1,66 @@
+# The database and the mock MCP server for scripts/test-chart.sh
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: mirror.gcr.io/library/postgres:16-alpine
+          env:
+            - name: POSTGRES_PASSWORD
+              value: test-only
+          readinessProbe:
+            exec:
+              # TCP, because the image's first-run setup server only listens on a socket.
+              command: [pg_isready, -h, 127.0.0.1, -U, postgres]
+            periodSeconds: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: upstream
+spec:
+  selector:
+    matchLabels:
+      app: upstream
+  template:
+    metadata:
+      labels:
+        app: upstream
+    spec:
+      containers:
+        - name: upstream
+          image: mcp-gateway-demo:chart-test
+          command: [/app/dev-upstream]
+          env:
+            - name: DEV_UPSTREAM_ADDR
+              value: ":9000"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upstream
+spec:
+  selector:
+    app: upstream
+  ports:
+    - port: 9000

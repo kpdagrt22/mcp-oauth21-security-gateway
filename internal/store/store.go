@@ -46,6 +46,9 @@ type OAuthStore interface {
 type AuditStore interface {
 	AppendAuditEvent(ctx context.Context, event AuditEvent) error
 	GetAuditEvent(ctx context.Context, eventID string) (AuditEvent, error)
+	// ListAuditEvents calls visit for each matching record, oldest first, and
+	// stops at the first error.
+	ListAuditEvents(ctx context.Context, filter AuditFilter, visit func(AuditEvent) error) error
 }
 
 // Store is the complete persistence contract used by the gateway.
@@ -112,6 +115,14 @@ type AuditEvent struct {
 	WrappedDEK []byte
 	Nonce      []byte
 	Ciphertext []byte
+}
+
+// AuditFilter selects audit records. A zero field matches every record.
+type AuditFilter struct {
+	Since     time.Time // inclusive
+	Until     time.Time // exclusive
+	AgentID   string
+	EventType string
 }
 
 // NewID returns a cryptographically random 128-bit identifier encoded as hex.

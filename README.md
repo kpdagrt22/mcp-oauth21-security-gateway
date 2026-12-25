@@ -40,6 +40,7 @@ Next, put it in front of a real server: [a browser that may only open approved p
 ## Install
 
 - **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.2.0`
+- **Kubernetes:** a [Helm chart](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - **Binaries** for Linux, macOS and Windows: [releases](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/releases)
 
 The gateway needs PostgreSQL, a policy file and a few [settings](docs/reference.md#configuration). [Development](docs/development.md) has a complete local setup.
@@ -70,14 +71,14 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 - **Stolen refresh tokens stop working.** Every refresh rotates the token. Reusing an old one revokes the whole session, including access tokens already issued.
 - **Works with existing MCP clients.** Claude Code and the official TypeScript SDK find the sign-in page and connect. See [Connect an MCP client](docs/connect-a-client.md).
 - **Policy per tool.** Scopes, roles, conditions on the arguments, and rate limits.
-- **An audit trail you can keep.** Calls are redacted, encrypted with AES-256-GCM and written to PostgreSQL, where triggers block updates and deletes.
+- **An audit trail you can keep.** Calls are redacted, encrypted with AES-256-GCM and written to PostgreSQL, where triggers block updates and deletes. [One command](docs/reference.md#read-the-audit-trail) reads and exports it, and each decision is also a log line for your SIEM.
 - **Observable.** OpenTelemetry traces and a separate Prometheus listener, with no tokens or arguments in labels.
 
 ## Limitations
 
 - **Password sign-in only.** Approvers are listed in an environment variable. There is no single sign-on or MFA yet.
 - **Clients are registered by hand** in the `oauth_clients` table. Clients that only support dynamic registration cannot connect.
-- **Tools only.** Resources, prompts and other MCP methods are refused. `tools/list` is not filtered by policy.
+- **Tools only.** Resources, prompts and other MCP methods are refused.
 - **One answer per request.** Progress updates and requests from the server to the client are dropped.
 - **Rate limits are held in memory,** so each replica counts separately.
 - **Audit keys come from an environment variable.** There is no KMS key wrapper yet.
@@ -90,6 +91,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 - [Architecture and threat model](docs/architecture.md), with the decision records
 - [API, configuration and observability reference](docs/reference.md)
 - [Development: step-by-step `curl` flow, tests and CI](docs/development.md)
+- [Deploying on Kubernetes with Helm](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - [Deploying on AWS with Terraform](docs/deploy-aws.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)

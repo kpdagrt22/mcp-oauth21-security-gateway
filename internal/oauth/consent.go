@@ -32,21 +32,23 @@ var consentCSP = func() string {
 }()
 
 type consentPage struct {
-	Style    template.CSS
-	Prompt   ConsentPrompt
-	Request  AuthorizeRequest
-	Username string
-	Error    string
+	Style         template.CSS
+	Prompt        ConsentPrompt
+	Request       AuthorizeRequest
+	Username      string
+	Error         string
+	InvalidSignIn bool
 }
 
 func writeConsentPage(w http.ResponseWriter, status int, prompt ConsentPrompt, req AuthorizeRequest, message string) {
 	var body bytes.Buffer
 	err := consentTemplate.Execute(&body, consentPage{
-		Style:    template.CSS(consentCSS), //nolint:gosec // Embedded at build time, never user input.
-		Prompt:   prompt,
-		Request:  req,
-		Username: req.Username,
-		Error:    message,
+		Style:         template.CSS(consentCSS), //nolint:gosec // Embedded at build time, never user input.
+		Prompt:        prompt,
+		Request:       req,
+		Username:      req.Username,
+		Error:         message,
+		InvalidSignIn: status == http.StatusForbidden,
 	})
 	if err != nil {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)

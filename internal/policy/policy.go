@@ -253,25 +253,64 @@ func (p *Policy) AuthorizeWithContext(ctx context.Context, agentID string, token
 	return decision
 }
 
-func (p *Policy) authorize(agentID string, tokenScopes []string, toolName string, arguments map[string]any) Decision {
+// MayCall reports whether the agent could call the tool with some arguments. It
+// decides what tools/list shows. It does not replace Authorize, which decides
+// about each call.
+func (p *Policy) MayCall(agentID string, tokenScopes []string, toolName string) bool {
+	agent, tool, reason := p.resolve(agentID, tokenScopes, toolName)
+	if reason != "" {
+		return false
+	}
+	allowed := false
+	for _, rule := range tool.Rules {
+		if len(rule.Roles) > 0 && !hasAnyRole(agent.Roles, rule.Roles) {
+			continue
+		}
+		canMatch, canMiss := true, false
+		if rule.When != nil {
+			canMatch, canMiss = conditionOutcomes(*rule.When, agent)
+		}
+		switch rule.Effect {
+		case "deny":
+			if !canMiss {
+				return false
+			}
+		case "allow":
+			allowed = allowed || canMatch
+		}
+	}
+	return allowed
+}
+
+// resolve looks up the agent and the tool and checks the scopes. The reason is
+// empty if the rules of the tool decide.
+func (p *Policy) resolve(agentID string, tokenScopes []string, toolName string) (agent Agent, tool Tool, reason string) {
 	agent, ok := p.agentsByID[agentID]
 	if !ok {
-		return Decision{Allowed: false, Reason: "agent_not_found"}
+		return agent, tool, "agent_not_found"
 	}
 	tokenScopeSet := toSet(tokenScopes)
 	for scope := range tokenScopeSet {
 		if !contains(agent.Scopes, scope) {
-			return Decision{Allowed: false, Reason: "scope_not_allowed"}
+			return agent, tool, "scope_not_allowed"
 		}
 	}
-	tool, ok := p.tools[toolName]
+	tool, ok = p.tools[toolName]
 	if !ok {
-		return Decision{Allowed: false, Reason: "tool_not_found"}
+		return agent, tool, "tool_not_found"
 	}
 	for _, required := range tool.RequiredScopes {
 		if _, present := tokenScopeSet[required]; !present {
-			return Decision{Allowed: false, Reason: "missing_required_scope"}
+			return agent, tool, "missing_required_scope"
 		}
+	}
+	return agent, tool, ""
+}
+
+func (p *Policy) authorize(agentID string, tokenScopes []string, toolName string, arguments map[string]any) Decision {
+	agent, tool, reason := p.resolve(agentID, tokenScopes, toolName)
+	if reason != "" {
+		return Decision{Allowed: false, Reason: reason}
 	}
 
 	allowed := false

@@ -14,6 +14,7 @@ type migrationStep struct {
 
 var migrationSteps = []migrationStep{
 	{version: 1, name: "0001_initial_schema"},
+	{version: 2, name: "0002_audit_events_time_index"},
 }
 
 func loadMigrationSQL(direction string, version int) (string, error) {
