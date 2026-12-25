@@ -864,3 +864,38 @@ func TestMetadata(t *testing.T) {
 		t.Errorf("malformed endpoint = %q", meta.AuthorizationEndpoint)
 	}
 }
+
+// changedClientStore returns the client as an operator changed it later.
+type changedClientStore struct {
+	store.OAuthStore
+	change func(*store.Client)
+}
+
+func (s changedClientStore) GetClient(ctx context.Context, clientID string) (store.Client, error) {
+	client, err := s.OAuthStore.GetClient(ctx, clientID)
+	s.change(&client)
+	return client, err
+}
+
+func TestChangedClientEndsItsGrants(t *testing.T) {
+	t.Parallel()
+
+	changes := map[string]func(*store.Client){
+		"disabled":      func(client *store.Client) { client.Enabled = false },
+		"another agent": func(client *store.Client) { client.AgentID = "other-agent" },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			tokens := mustIssueTokens(t, env)
+			code := mustAuthorize(t, env, validAuthorizeRequest()).Code
+			env.svc.store = changedClientStore{OAuthStore: env.store, change: change}
+
+			_, err := env.svc.Token(context.Background(), refreshRequest(tokens.RefreshToken))
+			requireOAuthError(t, err, "invalid_grant")
+			_, err = env.svc.Token(context.Background(), exchangeRequest(code))
+			requireOAuthError(t, err, "invalid_grant")
+		})
+	}
+}

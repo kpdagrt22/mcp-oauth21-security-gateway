@@ -24,6 +24,8 @@ VALUES (
 - `redirect_uris` must match exactly, except that `http://localhost`, `http://127.0.0.1` and `http://[::1]` accept any port, because desktop clients pick a free one. `localhost` and `127.0.0.1` are different hosts here.
 - `allowed_audiences` must contain the value of `GATEWAY_AUDIENCE`. That is also the URL the client connects to.
 
+To shut a client out later, set `enabled` to `false`. Its access tokens still work until they expire, 15 minutes by default.
+
 ## 2. Connect
 
 ### Claude Code
