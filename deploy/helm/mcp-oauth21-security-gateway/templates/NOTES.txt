@@ -11,5 +11,9 @@ missing or wrong settings and says which:
 
   kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "gateway.fullname" . }}
 
-Next, register a client:
+{{ if .Values.clients -}}
+Next, connect a client:
+{{- else -}}
+Next, set "clients" or add a client to the database:
+{{- end }}
 https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/connect-a-client.md

@@ -79,7 +79,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 
 ## Limitations
 
-- **Clients are registered by hand** in the `oauth_clients` table. Clients that only support dynamic registration cannot connect.
+- **You decide which clients may connect.** Claude Code and VS Code need [one line](docs/connect-a-client.md) in the settings, others a row in the database. Clients that only support dynamic registration cannot connect.
 - **Tools only.** Resources, prompts and other MCP methods are refused.
 - **One answer per request.** Progress updates and requests from the server to the client are dropped.
 - **Rate limits are held in memory,** so each replica counts separately.

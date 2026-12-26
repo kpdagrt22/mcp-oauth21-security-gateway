@@ -211,6 +211,11 @@ func (h *Handler) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) writeError(w http.ResponseWriter, err error) {
 	var oauthErr *OAuthError
 	if errors.As(err, &oauthErr) {
+		if oauthErr.Code == codeUnavailable {
+			w.Header().Set("Retry-After", strconv.Itoa(int(clientDocumentRetry.Seconds())))
+			problem.WriteOAuth(w, http.StatusServiceUnavailable, oauthErr.Code, oauthErr.Description)
+			return
+		}
 		problem.WriteOAuth(w, http.StatusBadRequest, oauthErr.Code, oauthErr.Description)
 		return
 	}

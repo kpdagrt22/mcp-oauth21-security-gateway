@@ -15,7 +15,7 @@
 | `GET` | `/readyz` | Readiness probe (public listener, checks store) — `200 {"status":"ready","checks":{"store":"ok"}}` or `503` |
 | `GET` | `/metrics` | Prometheus exposition on the **dedicated internal listener** only (`GATEWAY_METRICS_ADDR`, default `:9090`); public listener returns `404` |
 
-[`api/openapi.yaml`](../api/openapi.yaml) is the OpenAPI 3.1.0 contract. Dynamic client registration is out of scope; operators provision rows in `oauth_clients` (or `Store.CreateClient` in memory tests). Clients are public agent clients identified by `client_id`, bound to one policy `agent_id`, and constrained by `redirect_uris`, `allowed_audiences`, and `allowed_scopes`.
+[`api/openapi.yaml`](../api/openapi.yaml) is the OpenAPI 3.1.0 contract. Dynamic client registration is out of scope; operators [list the clients](#clients) or add rows to `oauth_clients`. Clients are public agent clients identified by `client_id`, bound to one policy `agent_id`, and constrained by `redirect_uris`, `allowed_audiences`, and `allowed_scopes`.
 
 ### What `/mcp` forwards
 
@@ -52,6 +52,7 @@ Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` 
 | `GATEWAY_JWT_PRIVATE_KEY` | `""` | Unpadded base64url 32-byte Ed25519 seed; required in staging/production |
 | `GATEWAY_TRACE_KEK` | `""` | Unpadded base64url 32-byte AES-256 KEK; required in staging/production |
 | `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers); required in staging/production. Empty refuses every request. |
+| `GATEWAY_CLIENTS` | `""` | JSON array of the clients that may connect without a row in the database, see [Clients](#clients) |
 | `GATEWAY_OIDC_ISSUER` | `""` | Turns on the [company login](#company-login): the issuer URL of the identity provider, exactly as the provider writes it |
 | `GATEWAY_OIDC_CLIENT_ID` | `""` | Client ID of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
 | `GATEWAY_OIDC_CLIENT_SECRET` | `""` | Client secret of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
@@ -233,6 +234,25 @@ such as `"1000"`, and numbers outside the exact conversion range
 (for example, `1e1000001`) do not match, so another allow rule could
 still permit the call. An amount equal to the limit also does not match
 `lessThan`.
+
+### Clients
+
+`GATEWAY_CLIENTS` lists the clients that may connect, and which agent each one is:
+
+```json
+[{ "client_id": "https://claude.ai/oauth/claude-code-client-metadata", "agent": "support-triage" }]
+```
+
+The `client_id` is the address of a [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration#client-id-metadata-documents), in which the client names itself and the addresses that it returns to. [Connect an MCP client](connect-a-client.md) has the addresses of known clients.
+
+- **Scopes come from the policy.** The client can get all scopes of its agent.
+- **All users of a client are the same agent.** To give people different agents, [register separate clients](connect-a-client.md#clients-without-such-a-document) in the database.
+- **Whoever controls the address controls the client.** List only addresses of companies that you trust.
+- **The gateway loads the document itself,** so it needs HTTPS to that host, without a proxy. It connects only to addresses on the public internet, follows no redirects, and never loads an address that is not in the list.
+- **It keeps a document** for 5 minutes to 24 hours, depending on its cache header. If the host is down later, the last good one still counts. Sessions that already exist do not need it.
+- **To remove a client,** take it off the list and restart. Its sessions end at the next refresh, 15 minutes later at most by default. For now, use [`mcp-gateway sessions -end`](#sessions).
+
+The log says at the start whether each document works: `listed client is ready` or `listed client cannot be loaded`, with the reason.
 
 ### Approvers
 

@@ -52,7 +52,9 @@ type ServiceDependencies struct {
 	JWT       *JWTManager
 	Approvers *Approvers
 	// Company replaces the password sign-in if it is set.
-	Company   *CompanySignIn
+	Company *CompanySignIn
+	// Clients come before the clients in the store.
+	Clients   *ListedClients
 	Auditor   Auditor
 	Logger    *slog.Logger
 	Telemetry *observability.Telemetry
@@ -68,6 +70,9 @@ func (e *OAuthError) Error() string {
 	return e.Code + ": " + e.Description
 }
 
+// codeUnavailable is the only OAuth error that is not the fault of the client.
+const codeUnavailable = "temporarily_unavailable"
+
 func oauthError(code, description string) error {
 	return &OAuthError{Code: code, Description: description}
 }
@@ -80,6 +85,7 @@ type Service struct {
 	jwt       *JWTManager
 	approvers *Approvers
 	company   *CompanySignIn
+	clients   *ListedClients
 	auditor   Auditor
 	logger    *slog.Logger
 	telemetry *observability.Telemetry
@@ -130,6 +136,7 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 		jwt:       deps.JWT,
 		approvers: deps.Approvers,
 		company:   deps.Company,
+		clients:   deps.Clients,
 		auditor:   deps.Auditor,
 		logger:    logger,
 		telemetry: deps.Telemetry,
@@ -165,6 +172,9 @@ type ConsentPrompt struct {
 	AgentID    string
 	Scopes     []string
 	TrialMode  bool
+	// Loopback means that the client runs on the approver's computer, where any
+	// program can claim to be this client.
+	Loopback bool
 }
 
 // validatedAuthorization is a request that passed every check except the
@@ -178,6 +188,7 @@ type validatedAuthorization struct {
 func (s *Service) consentPrompt(valid validatedAuthorization) ConsentPrompt {
 	return ConsentPrompt{
 		ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes, TrialMode: s.cfg.TrialMode,
+		Loopback: isLoopbackURI(valid.redirectURL.String()),
 	}
 }
 
@@ -248,12 +259,12 @@ func (s *Service) checkCompanyApprover(ctx context.Context, client store.Client,
 func (s *Service) companySignInFailed(ctx context.Context, req AuthorizeRequest, cause error) {
 	s.telemetry.OAuthEvent("rejected")
 	s.telemetry.OAuthRejected("access_denied")
-	client, err := s.store.GetClient(ctx, req.ClientID)
+	agentID, err := s.clientAgent(ctx, req.ClientID)
 	if err != nil {
 		return
 	}
-	s.recordAudit(ctx, "oauth.authorize.sign_in_failed", client.AgentID, map[string]any{
-		"client_id": client.ID,
+	s.recordAudit(ctx, "oauth.authorize.sign_in_failed", agentID, map[string]any{
+		"client_id": req.ClientID,
 		"approver":  "(unknown)",
 		"reason":    cause.Error(),
 	})
@@ -402,12 +413,9 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 		return validatedAuthorization{}, oauthError("invalid_target", "resource is not the gateway audience")
 	}
 
-	client, err := s.store.GetClient(ctx, req.ClientID)
+	client, err := s.loadClient(ctx, req.ClientID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return validatedAuthorization{}, oauthError("invalid_client", "client is not registered")
-		}
-		return validatedAuthorization{}, fmt.Errorf("oauth: load client: %w", err)
+		return validatedAuthorization{}, err
 	}
 	if !client.Enabled {
 		return validatedAuthorization{}, oauthError("invalid_client", "client is disabled")
@@ -435,14 +443,61 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 	return validatedAuthorization{client: client, scopes: grantedScopes, redirectURL: redirectURL}, nil
 }
 
+// loadClient returns a client for a new approval. A listed client describes
+// itself. Its agent comes from the list, and its scopes from the policy.
+func (s *Service) loadClient(ctx context.Context, clientID string) (store.Client, error) {
+	listed, ok := s.clients.find(clientID)
+	if !ok {
+		client, err := s.store.GetClient(ctx, clientID)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Client{}, oauthError("invalid_client", "client is not registered")
+		}
+		if err != nil {
+			return store.Client{}, fmt.Errorf("oauth: load client: %w", err)
+		}
+		return client, nil
+	}
+	description, err := s.clients.describe(ctx, listed)
+	switch {
+	case errors.Is(err, errClientUnreachable):
+		// The cause may name internal addresses, so it is only in the log.
+		return store.Client{}, oauthError(codeUnavailable, "the gateway cannot load the document of this client right now, try again in a moment")
+	case err != nil:
+		return store.Client{}, oauthError("invalid_client", "the gateway cannot use this client: "+err.Error())
+	}
+	_, scopes, _ := s.agents.AgentForToken(listed.agent)
+	return store.Client{
+		ID:               clientID,
+		Name:             description.name,
+		AgentID:          listed.agent,
+		RedirectURIs:     description.redirectURIs,
+		AllowedAudiences: []string{s.cfg.Audience},
+		AllowedScopes:    scopes,
+		Enabled:          true,
+	}, nil
+}
+
+// clientAgent returns the agent of a client that may be used. It does not load
+// the document of a listed client.
+func (s *Service) clientAgent(ctx context.Context, clientID string) (string, error) {
+	if listed, ok := s.clients.find(clientID); ok {
+		return listed.agent, nil
+	}
+	client, err := s.store.GetClient(ctx, clientID)
+	if err == nil && !client.Enabled {
+		return "", store.ErrNotFound
+	}
+	return client.AgentID, err
+}
+
 // checkClient refuses a grant if its client was disabled, removed or given to
 // another agent after the approval.
 func (s *Service) checkClient(ctx context.Context, clientID, agentID string) error {
-	client, err := s.store.GetClient(ctx, clientID)
+	current, err := s.clientAgent(ctx, clientID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("oauth: load client: %w", err)
 	}
-	if err != nil || !client.Enabled || client.AgentID != agentID {
+	if err != nil || current != agentID {
 		return oauthError("invalid_grant", "client is disabled or belongs to another agent")
 	}
 	return nil
@@ -764,6 +819,7 @@ type MetadataResponse struct {
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 	AuthorizationResponseIssSupported bool     `json:"authorization_response_iss_parameter_supported"`
+	ClientDocumentsSupported          bool     `json:"client_id_metadata_document_supported,omitempty"`
 }
 
 // Metadata returns authorization server metadata matching api/openapi.yaml.
@@ -779,6 +835,7 @@ func (s *Service) Metadata() MetadataResponse {
 		CodeChallengeMethodsSupported:     []string{"S256"},
 		TokenEndpointAuthMethodsSupported: []string{"none"},
 		AuthorizationResponseIssSupported: true,
+		ClientDocumentsSupported:          !s.clients.empty(),
 	}
 }
 

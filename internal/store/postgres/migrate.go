@@ -17,6 +17,7 @@ var migrationSteps = []migrationStep{
 	{version: 2, name: "0002_audit_events_time_index"},
 	{version: 3, name: "0003_audit_events_chain"},
 	{version: 4, name: "0004_session_approver"},
+	{version: 5, name: "0005_listed_clients"},
 }
 
 func loadMigrationSQL(direction string, version int) (string, error) {

@@ -69,6 +69,10 @@ spec:
             - name: GATEWAY_TOOLS_PATH
               value: /etc/gateway/tools.json
             {{- end }}
+            {{- with .Values.clients }}
+            - name: GATEWAY_CLIENTS
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
               value: {{ $value | quote }}

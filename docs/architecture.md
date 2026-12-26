@@ -112,7 +112,8 @@ sequenceDiagram
     Agent->>GW: GET resource metadata, then authorization server metadata
     Agent->>Approver: Open /oauth/authorize (client_id, registered redirect_uri, PKCE S256, resource, scope)
     Approver->>GW: GET /oauth/authorize
-    GW->>DB: Load oauth_clients + verify agent binding/scopes/audience
+    GW->>DB: Load the client, unless it is in GATEWAY_CLIENTS
+    GW->>GW: Verify agent binding, redirect_uri, scopes, audience
     GW-->>Approver: Approval page
     Approver->>GW: POST username, password, decision
     GW->>DB: Audit oauth.authorize.approved
@@ -172,7 +173,7 @@ sequenceDiagram
 - [ADR-002: OAuth 2.1 PKCE and Refresh-Token Rotation](adr/ADR-002-oauth21-pkce-and-refresh-rotation.md)
 - [ADR-003: Envelope Encryption and Append-Only Audit Log](adr/ADR-003-envelope-encryption-and-append-only-audit.md)
 - [ADR-004: Approver Sign-In on the Authorization Endpoint](adr/ADR-004-approver-sign-in.md)
-- [ADR-005: Clients That Describe Themselves](adr/ADR-005-clients-that-describe-themselves.md) (proposed)
+- [ADR-005: Clients That Describe Themselves](adr/ADR-005-clients-that-describe-themselves.md)
 - [ADR-006: Company Login for Approvers](adr/ADR-006-company-login.md)
 - [ADR-007: Approved Tool Definitions](adr/ADR-007-approved-tool-definitions.md)
 - [ADR-008: Numbered Audit Records](adr/ADR-008-numbered-audit-records.md)

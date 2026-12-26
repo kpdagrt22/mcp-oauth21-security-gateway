@@ -192,6 +192,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	clients, err := resolveClients(cfg, policyEngine, logger)
+	if err != nil {
+		return err
+	}
+	go clients.Check(ctx)
 	oauthService, err := oauth.NewService(oauth.ServiceConfig{
 		Issuer:          cfg.OAuthIssuer,
 		Audience:        cfg.Audience,
@@ -205,6 +210,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		JWT:       jwtManager,
 		Approvers: approvers,
 		Company:   company,
+		Clients:   clients,
 		Auditor:   auditRecorder,
 		Logger:    logger,
 		Telemetry: telemetry,
@@ -364,6 +370,19 @@ func resolveApprovers(cfg config.Config, agents oauth.AgentCatalog, logger *slog
 		}
 	}
 	return approvers, nil
+}
+
+func resolveClients(cfg config.Config, agents oauth.AgentCatalog, logger *slog.Logger) (*oauth.ListedClients, error) {
+	clients, err := oauth.ParseListedClients(cfg.Clients, logger)
+	if err != nil {
+		return nil, fmt.Errorf("load GATEWAY_CLIENTS: %w", err)
+	}
+	for _, agentID := range clients.Agents() {
+		if _, _, ok := agents.AgentForToken(agentID); !ok {
+			return nil, fmt.Errorf("GATEWAY_CLIENTS lists agent %q, which is not in the policy", agentID)
+		}
+	}
+	return clients, nil
 }
 
 // newCompanySignIn returns nil if the company login is not configured.

@@ -22,7 +22,7 @@ mcp-gateway sessions -end -agent support-triage -reason "unexpected refunds"
 Its next request gets `401`, also with a token that is still valid. It cannot come back until somebody approves it again.
 
 - **Only one session:** `-end -session <ID>`. **Every agent:** `-end -all`.
-- **Nobody should approve it for now:** disable the client in the database.
+- **Nobody should approve it for now:** take the client off [`GATEWAY_CLIENTS`](reference.md#clients) and restart the gateway, or disable it in the database if it has a row there.
 
   ```sql
   UPDATE oauth_clients SET enabled = false WHERE client_id = 'support-triage-client';
@@ -51,5 +51,5 @@ The file contains data from the calls, so keep it like the data itself. To be su
 ## 3. Let it back in
 
 1. Fix the cause: a narrower rule in the [policy](../README.md#the-policy-behind-it), [approved tools](reference.md#approved-tools) if the MCP server changed one, or a new device for the client.
-2. If you disabled the client, set `enabled` to `true` again.
+2. If you disabled the client or took it off the list, undo that.
 3. Connect the client. An approver sees the approval page, as at the first time.

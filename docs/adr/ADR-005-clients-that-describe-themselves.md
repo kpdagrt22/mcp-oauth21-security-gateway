@@ -1,6 +1,6 @@
 # ADR-005: Clients That Describe Themselves
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Deciders:** @kpdagrt22
 

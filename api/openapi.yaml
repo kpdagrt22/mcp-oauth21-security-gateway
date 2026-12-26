@@ -171,6 +171,16 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: The document of a client from GATEWAY_CLIENTS cannot be loaded right now.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '500':
           description: Unexpected server error.
           content:
@@ -214,6 +224,16 @@ paths:
                 const: no-store
         '400':
           description: Invalid request, unsupported response type, invalid PKCE challenge, invalid audience, or invalid scope.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The document of a client from GATEWAY_CLIENTS cannot be loaded right now.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/problem+json:
               schema:
@@ -847,6 +867,9 @@ components:
           type: boolean
           const: true
           description: Authorization responses contain the iss parameter (RFC 9207).
+        client_id_metadata_document_supported:
+          type: boolean
+          description: Present and true if GATEWAY_CLIENTS lists clients. Only those may use the address of their metadata document as client_id.
         token_endpoint_auth_methods_supported:
           type: array
           minItems: 1
