@@ -239,6 +239,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	upstreamClient := server.NewUpstreamHTTPClient(cfg.UpstreamTimeout)
+	sessionKey := sha256.Sum256(append([]byte("mcp-oauth21-gateway:mcp-session-key:v1\x00"), jwtSeed...))
 	deps := server.Dependencies{
 		OAuth:          oauthHandler,
 		Policy:         policyEngine,
@@ -252,6 +253,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		UpstreamClient: upstreamClient,
 		Telemetry:      telemetry,
 		ApprovedTools:  approvedTools,
+		SessionKey:     sessionKey[:],
 	}
 	if upstreamURL != nil {
 		deps.ToolClient = &tools.Client{

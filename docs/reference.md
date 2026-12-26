@@ -27,7 +27,7 @@
 - **Upstream errors:** `400` and `404` pass through when the body is a JSON-RPC error, so that clients can negotiate a version or start a new session. Other errors become `502`.
 - **Origin:** a request with an `Origin` header from another site gets `403 origin_denied`.
 
-Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` to an agent.
+- **Sessions:** they belong to the MCP server, but only the sign-in that started a session can use it. For this, the gateway adds a signature to the `Mcp-Session-Id` that the client gets, and removes it again on the way to the MCP server. For any other session, the answer is `404` with JSON-RPC error `-32001`, and there is an `mcp.session.refused` record. The client then has to connect again. This is normal once after the update from 0.4.0, and if a client keeps its old session after a new sign-in.
 
 ## Configuration
 

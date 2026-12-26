@@ -4,6 +4,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +52,9 @@ type Dependencies struct {
 	// ToolClient, or every call is refused.
 	ApprovedTools *tools.Approved
 	ToolClient    *tools.Client
+	// SessionKey signs the IDs of MCP sessions. Without it, the gateway uses a random
+	// key, and clients have to start a new session if they reach another gateway.
+	SessionKey []byte
 }
 
 // Server owns the HTTP server lifecycle and its handlers.
@@ -63,6 +68,7 @@ type Server struct {
 
 	toolCheck        *toolCheck
 	toolCheckTimeout time.Duration
+	sessions         sessionSigner
 }
 
 // New builds a Server with hardened HTTP timeouts and configured routes.
@@ -79,6 +85,11 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		toolCheck:       newToolCheck(),
 		// The part of the time for an answer that the call itself cannot use.
 		toolCheckTimeout: cfg.HTTP.WriteTimeout - cfg.UpstreamTimeout,
+		sessions:         deps.SessionKey,
+	}
+	if len(srv.sessions) == 0 {
+		srv.sessions = make([]byte, sha256.Size)
+		_, _ = rand.Read(srv.sessions) // never fails
 	}
 
 	deps.Telemetry.TrialMode(cfg.TrialMode)

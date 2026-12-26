@@ -174,13 +174,14 @@ This risk is about the memory of agents: what one user or task leaves behind rea
 | Protection | Test |
 | --- | --- |
 | A rule can limit an agent to its own tenant, so it does not get foreign data in the first place | [`TestAuthorizeExamplePolicy`](../internal/policy/policy_test.go) |
+| Only the sign-in that started a session of the MCP server can use it, even if another agent knows its ID | [`TestSessionBelongsToOneSignIn`](../internal/server/sessions_test.go) |
 | Tokens of one agent do not work for another one | [`TestAuthenticatorRejectsInvalidTokens`](../internal/policy/middleware_test.go) |
 
 **Not covered:**
 
 - **What the client keeps, for how long, and whom it shows it to**
 - Personal data in results reaches the agent. The gateway removes it only from its own records.
-- The gateway passes on the session ID of the MCP server (`Mcp-Session-Id`) without checking which agent it belongs to. An agent that knows the ID of another one could use that session. This matters if your MCP server keeps data in sessions. ([#70](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/70))
+- What the MCP server itself keeps for all its users, outside of sessions
 
 ## Something wrong or missing?
 

@@ -83,6 +83,7 @@ For a view by risk, with the gaps, see [The gateway and the OWASP MCP Top 10](ow
 | Arbitrary MCP method proxying | Default-deny method allowlist; `tools/call` goes through policy; unknown methods return `403 method_denied` and are encrypted-audited | `internal/server/mcp.go`, `internal/server/observability_test.go` |
 | Policy bypass through JSON that parsers read differently | Unknown or differently cased envelope fields, repeated keys and invalid UTF-8 are refused with `400`; numbers are compared exactly | `internal/guardrails/strictjson.go` |
 | Policy bypass through MCP headers that differ from the body | `Mcp-Method` and `Mcp-Name` must match the body, repeated MCP headers are refused; only MCP headers are forwarded | `internal/server/headers.go`, `internal/server/client_compat_test.go` |
+| One agent uses the MCP session of another one | The gateway signs the session ID together with the sign-in that started the session, and refuses all others | `internal/server/sessions.go`, `internal/server/sessions_test.go` |
 | DNS rebinding from a browser | Requests with a foreign `Origin` header are refused before authentication | `internal/server/origin.go` |
 | Authorization server mix-up | `iss` in every authorization response (RFC 9207) | `internal/oauth/service.go` |
 | Tool authorization bypass / order confusion | All matching rules evaluated; any matching `deny` overrides `allow`; default deny; required scopes and roles enforced | `internal/policy/policy.go`, `internal/policy/condition.go` |
