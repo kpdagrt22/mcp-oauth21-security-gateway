@@ -35,7 +35,7 @@ The client and the MCP server in the demo are small stand-ins. The gateway, its 
 
 Clean up with `docker compose -f demo/compose.yaml down`.
 
-Next, put it in front of a real server: [a browser that may only open approved pages](examples/playwright/README.md), or [GitHub, limited to one repository](examples/github/README.md).
+Next, put it in front of a real server: [a browser that may only open approved pages](examples/playwright/README.md), or [GitHub, limited to one repository](examples/github/README.md). For your own server, [the first two weeks](docs/first-two-weeks.md) lead you from a trial that blocks nothing to full protection.
 
 ## Install
 
@@ -89,6 +89,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 
 ## Documentation
 
+- [The first two weeks: from a trial to full protection](docs/first-two-weeks.md)
 - [Connect an MCP client](docs/connect-a-client.md)
 - [Architecture and threat model](docs/architecture.md), with the decision records
 - [API, configuration and observability reference](docs/reference.md)

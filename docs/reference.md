@@ -105,7 +105,7 @@ A new policy can break agents that work today. In trial mode, the gateway lets e
 | --- | --- |
 | Tools that are not in the policy, or that no rule allows | Requests without a valid token |
 | Calls that a rule denies, or whose scope is missing | MCP methods other than the [forwarded ones](#what-mcp-forwards) |
-| Calls over the rate limit | [Tools that changed](#approved-tools) after their approval |
+| Calls over the rate limit | With a file of [approved tools](#approved-tools): every tool that is not in it, or that changed |
 
 Agents also see every tool in `tools/list`, because they cannot try what they do not see.
 

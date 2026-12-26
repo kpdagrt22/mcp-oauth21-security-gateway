@@ -168,11 +168,12 @@ TFLint v0.66.0                    -> recursive Terraform lint
 Checkov 3.4.15                    -> IaC scan, soft-fail disabled; narrow inline skips only
 Docker build                      -> distroless image user verified as 65532:65532
 README demo                       -> docker compose -f demo/compose.yaml up --build --exit-code-from demo
+Guide for the first two weeks     -> scripts/test-guide.py runs its commands in order
 ```
 
 The `chart` job runs `scripts/test-chart.sh`, which installs the Helm chart in a kind cluster and runs the README demo against it.
 
-Local equivalents: `gofmt -s -l .`, `go vet ./...`, `go test -race -cover ./...`, `golangci-lint run ./...`, `govulncheck ./...`, `bash scripts/e2e-demo.sh`, `docker build -t mcp-gateway:ci-test .`, and the Terraform targets `make tf-fmt tf-validate tf-lint tf-checkov`.
+Local equivalents: `gofmt -s -l .`, `go vet ./...`, `go test -race -cover ./...`, `golangci-lint run ./...`, `govulncheck ./...`, `bash scripts/e2e-demo.sh`, `python3 scripts/test-guide.py`, `docker build -t mcp-gateway:ci-test .`, and the Terraform targets `make tf-fmt tf-validate tf-lint tf-checkov`.
 
 ## Repository Layout
 
@@ -201,11 +202,12 @@ internal/tools/                     Approved tool definitions, and the client th
 migrations/                         Embedded PostgreSQL up/down migrations
 scripts/e2e-demo.sh                 Automated local end-to-end curl demo
 scripts/test-chart.sh               Installs the Helm chart in a kind cluster and tests it
+scripts/test-guide.py               Runs the commands of docs/first-two-weeks.md in order
 schemas/                            Embedded Draft 2020-12 policy schema
 ```
 
 ## Releasing
 
-1. Add a `## <version>` section to [`CHANGELOG.md`](../CHANGELOG.md). It becomes the release notes. Update the image tag in the README.
+1. Add a `## <version>` section to [`CHANGELOG.md`](../CHANGELOG.md). It becomes the release notes. Update the image tag in the README and in `examples/*/compose.yaml`.
 2. After CI passes on `main`, tag that commit: `git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0`.
 3. [`release.yml`](../.github/workflows/release.yml) pushes the image and the Helm chart and creates a **draft** release with the binaries. Check the draft, then publish it.

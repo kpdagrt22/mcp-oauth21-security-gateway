@@ -1,0 +1,96 @@
+# The starting point for docs/first-two-weeks.md. Copy this folder and follow the
+# guide: it creates the file .env with the secrets that are needed here.
+name: mcp-gateway-trial
+
+x-gateway: &gateway
+  image: ${GATEWAY_IMAGE:-ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.0}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  # So that the gateway can reach an MCP server on this computer, as
+  # http://host.docker.internal:<port>/mcp
+  extra_hosts:
+    - host.docker.internal:host-gateway
+
+services:
+  gateway:
+    <<: *gateway
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ./config:/app/config:ro
+    environment:
+      GATEWAY_DATABASE_URL: postgres://gateway:${POSTGRES_PASSWORD:?follow step 2 of the guide}@postgres:5432/gateway?sslmode=disable
+      GATEWAY_JWT_PRIVATE_KEY: ${GATEWAY_JWT_PRIVATE_KEY:?follow step 2 of the guide}
+      GATEWAY_TRACE_KEK: ${GATEWAY_TRACE_KEK:?follow step 2 of the guide}
+      GATEWAY_APPROVERS: ${GATEWAY_APPROVERS:-}
+      GATEWAY_OAUTH_ISSUER: http://127.0.0.1:18080
+      GATEWAY_AUDIENCE: http://127.0.0.1:18080/mcp
+      GATEWAY_UPSTREAM_MCP_URL: ${MCP_SERVER_URL:-http://practice-server:3001/mcp}
+      GATEWAY_UPSTREAM_TIMEOUT: 60s
+      GATEWAY_HTTP_WRITE_TIMEOUT: 65s
+      GATEWAY_POLICY_PATH: config/policy.json
+      # Empty until step 6 of the guide.
+      GATEWAY_TOOLS_PATH: ${GATEWAY_TOOLS_PATH:-}
+      # Nothing is blocked until step 8 of the guide.
+      GATEWAY_TRIAL_MODE: ${GATEWAY_TRIAL_MODE:-true}
+      # Claude Code may connect, as this agent of config/policy.json.
+      GATEWAY_CLIENTS: >-
+        [{"client_id": "https://claude.ai/oauth/claude-code-client-metadata",
+        "agent": "first-agent"}]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      practice-server:
+        condition: service_healthy
+
+  # Writes the current tools of the MCP server into config/tools.json:
+  #   docker compose run --rm --user "$(id -u)" approve-tools
+  approve-tools:
+    <<: *gateway
+    profiles: [tools]
+    command: [tools, -policy, config/policy.json, -file, config/tools.json, -write]
+    volumes:
+      - ./config:/app/config
+    environment:
+      GATEWAY_UPSTREAM_MCP_URL: ${MCP_SERVER_URL:-http://practice-server:3001/mcp}
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gateway
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?follow step 2 of the guide}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      # TCP, because the image's first-run setup server only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "gateway", "-d", "gateway"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The reference server of the MCP project, to practise with. It has no port on
+  # your computer, so the gateway is the only way to it.
+  practice-server:
+    image: node:24-alpine
+    restart: unless-stopped
+    init: true
+    user: node
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command: [npx, --yes, "@modelcontextprotocol/server-everything@2.5.0", streamableHttp]
+    environment:
+      HOST: 0.0.0.0
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3001"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  database:
