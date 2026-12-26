@@ -40,6 +40,7 @@ The published chart starts from version 0.3.0. To try it before that, install it
 - **Settings:** [`values.yaml`](values.yaml) explains each one. Everything else from the [reference](../../../docs/reference.md#configuration) goes into `env`, for example `--set env.GATEWAY_UPSTREAM_TIMEOUT=12s`.
 - **Several pods work,** because sessions are in the database. Rate limits are not: two pods allow twice as many calls.
 - **A new policy** restarts the pods with `helm upgrade`. If the policy is invalid, the new pods do not start and the old ones keep running.
+- **Block tools that change:** add `--set-file approvedTools=tools.json`. [Approved tools](../../../docs/reference.md#approved-tools) explains how to create the file. To compare it with the MCP server later, run `/app/gateway tools` in a pod.
 - **Changed secrets** need a restart: `kubectl -n mcp-gateway rollout restart deployment`.
 - **Read the audit trail** with `kubectl -n mcp-gateway exec deployment/gateway-mcp-oauth21-security-gateway -- /app/gateway audit -since 24h`. See [the options](../../../docs/reference.md#read-the-audit-trail).
 - **Metrics** have their own Service, so that they are not public when the gateway is. For Prometheus, set `serviceMonitor.enabled=true`.

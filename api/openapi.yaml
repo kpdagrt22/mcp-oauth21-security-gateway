@@ -442,7 +442,9 @@ paths:
         per-tool rate limits. Unknown or unlisted methods are rejected with 403
         and recorded in the encrypted append-only audit log. Argument
         redaction applies to trace/log copies only; forwarded payloads are not
-        mutated. Allowed requests are proxied to the configured upstream MCP
+        mutated. If approved tools are configured, a tool that differs from its
+        approved definition is left out of tools/list, and calls to it get 403.
+        Allowed requests are proxied to the configured upstream MCP
         server over HTTPS with TLS 1.2+ enforced (or HTTP for local dev).
 
         HTTP-level authentication, authorization, and rate-limit failures use

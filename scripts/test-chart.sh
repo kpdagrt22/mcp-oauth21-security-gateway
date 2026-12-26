@@ -11,7 +11,8 @@ GATEWAY="gateway-mcp-oauth21-security-gateway"
 POSTGRES="mirror.gcr.io/library/postgres:16-alpine" # Docker Hub limits downloads
 KUBECONFORM="ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
 SCHEMAS="https://raw.githubusercontent.com/datreeio/CRDs-catalog/6e41066928e40c53fca051e347546547ec96bb43"
-values=(--values deploy/helm/test/values.yaml --set-file policy=configs/policy.example.json)
+values=(--values deploy/helm/test/values.yaml --set-file policy=configs/policy.example.json
+  --set-file approvedTools=deploy/helm/test/tools.json)
 
 work="$(mktemp -d)"
 export KUBECONFIG="${work}/kubeconfig"
@@ -59,6 +60,9 @@ kubectl run demo --rm -i --restart=Never --labels=app=demo --image=mcp-gateway-d
   --env="DEMO_GATEWAY_URL=http://${GATEWAY}:8080" --env=DEMO_USERNAME=demo --env=DEMO_PASSWORD=demo-only \
   --env="DEMO_DATABASE_URL=postgres://postgres:test-only@postgres:5432/postgres?sslmode=disable" \
   --command -- /app/demo
+
+step "Compare the approved tools with the MCP server"
+kubectl exec "deployment/${GATEWAY}" -- /app/gateway tools
 
 step "Read the audit trail"
 kubectl exec "deployment/${GATEWAY}" -- /app/gateway audit -since 1h > "${work}/audit.jsonl"

@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net"
 	"net/http"
 	"strconv"
@@ -159,6 +158,10 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		}
 	}
 
+	if s.deps.ApprovedTools != nil && !s.requireApprovedTool(w, r, request, principal, toolName, arguments) {
+		return
+	}
+
 	s.deps.Telemetry.MCPDecision("allow")
 	s.forwardMCP(w, r, request, principal, toolName, arguments)
 }
@@ -236,7 +239,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	statusCode = resp.StatusCode
 
 	limit := s.deps.Decoder.MaxBytes()
-	body, readErr := readUpstreamBody(resp, request, limit)
+	body, readErr := guardrails.ReadRPCResponse(resp, request.ID, limit)
 	closeErr := resp.Body.Close()
 	if errors.Is(readErr, guardrails.ErrResponseTooLarge) {
 		outcome = "response_too_large"
@@ -305,8 +308,8 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		return
 	}
 	if request.Method == "tools/list" {
-		body, err = filterToolList(body, func(tool string) bool {
-			return s.deps.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), tool)
+		body, err = filterToolList(body, func(offered []json.RawMessage) ([]json.RawMessage, error) {
+			return s.visibleTools(ctx, principal, offered)
 		})
 		if err != nil {
 			outcome = "invalid_response"
@@ -346,23 +349,6 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		w.Header().Set(headerSessionID, sessionID)
 	}
 	writeRPCBody(w, http.StatusOK, body)
-}
-
-// readUpstreamBody returns the JSON body of a response. For an event stream,
-// that is the message that answers the request.
-func readUpstreamBody(resp *http.Response, request *guardrails.RPCRequest, limit int64) ([]byte, error) {
-	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err == nil && mediaType == "text/event-stream" && !request.IsNotification() {
-		return guardrails.ReadSSEResponse(resp.Body, request.ID, limit)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > limit {
-		return nil, guardrails.ErrResponseTooLarge
-	}
-	return body, nil
 }
 
 func methodLabel(method string) string {

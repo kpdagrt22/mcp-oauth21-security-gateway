@@ -11,11 +11,12 @@ import (
 
 var (
 	httpMethods   = map[string]struct{}{"GET": {}, "POST": {}, "OTHER": {}}
-	httpRoutes    = map[string]struct{}{"well-known": {}, "oauth_authorize": {}, "oauth_token": {}, "oauth_revoke": {}, "mcp": {}, "healthz": {}, "readyz": {}, "unmatched": {}}
+	httpRoutes    = map[string]struct{}{"well-known": {}, "oauth_authorize": {}, "oauth_callback": {}, "oauth_token": {}, "oauth_revoke": {}, "mcp": {}, "healthz": {}, "readyz": {}, "unmatched": {}}
 	oauthEvents   = map[string]struct{}{"authorize": {}, "token_issued": {}, "refresh_rotated": {}, "refresh_reuse_detected": {}, "revoked": {}, "rejected": {}, "other": {}}
 	oauthReasons  = map[string]struct{}{"access_denied": {}, "invalid_request": {}, "invalid_client": {}, "invalid_grant": {}, "invalid_scope": {}, "invalid_target": {}, "unauthorized_client": {}, "unsupported_grant_type": {}, "unsupported_response_type": {}, "server_error": {}, "other": {}}
 	mcpDecisions  = map[string]struct{}{"allow": {}, "deny": {}, "method_denied": {}, "rate_limited": {}, "invalid_request": {}, "upstream_error": {}, "other": {}}
 	auditOps      = map[string]struct{}{"encrypt": {}, "persist": {}, "other": {}}
+	toolChanges   = map[string]struct{}{"changed": {}, "new": {}, "missing": {}, "other": {}}
 	auditOutcomes = map[string]struct{}{"success": {}, "error": {}, "other": {}}
 )
 
@@ -28,6 +29,7 @@ type Metrics struct {
 	oauthRejections *prometheus.CounterVec
 	mcpDecisions    *prometheus.CounterVec
 	auditOperations *prometheus.CounterVec
+	unapprovedTools *prometheus.GaugeVec
 }
 
 // NewMetrics constructs a dedicated Prometheus registry with gateway metrics.
@@ -60,6 +62,10 @@ func NewMetrics() *Metrics {
 			Name: "gateway_audit_operations_total",
 			Help: "Audit persistence and encryption outcomes.",
 		}, []string{"operation", "outcome"}),
+		unapprovedTools: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "gateway_tools_not_approved",
+			Help: "Tools in the policy that differ from their approved definition, at the last check.",
+		}, []string{"change"}),
 	}
 	registry.MustRegister(
 		m.httpRequests,
@@ -68,6 +74,7 @@ func NewMetrics() *Metrics {
 		m.oauthRejections,
 		m.mcpDecisions,
 		m.auditOperations,
+		m.unapprovedTools,
 	)
 	return m
 }
@@ -130,6 +137,14 @@ func (m *Metrics) AuditOperation(operation, outcome string) {
 		normalizeLabel(operation, auditOps, "other"),
 		normalizeLabel(outcome, auditOutcomes, "other"),
 	).Inc()
+}
+
+// ToolsNotApproved sets how many tools have a kind of change since their approval.
+func (m *Metrics) ToolsNotApproved(change string, count int) {
+	if m == nil {
+		return
+	}
+	m.unapprovedTools.WithLabelValues(normalizeLabel(change, toolChanges, "other")).Set(float64(count))
 }
 
 func statusClassFor(status int) string {

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -228,6 +230,11 @@ func (p *Policy) AgentForToken(agentID string) (subject string, allowedScopes []
 func (p *Policy) Tool(name string) (Tool, bool) {
 	tool, ok := p.tools[name]
 	return tool, ok
+}
+
+// ToolNames returns the names of all tools in the policy in alphabetical order.
+func (p *Policy) ToolNames() []string {
+	return slices.Sorted(maps.Keys(p.tools))
 }
 
 // Authorize enforces required scopes and evaluates all matching RBAC/ABAC

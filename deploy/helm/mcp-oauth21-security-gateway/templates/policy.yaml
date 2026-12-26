@@ -7,3 +7,7 @@ metadata:
 data:
   policy.json: |-
     {{- required "policy is required: use --set-file policy=policy.json" .Values.policy | nindent 4 }}
+  {{- with .Values.approvedTools }}
+  tools.json: |-
+    {{- . | nindent 4 }}
+  {{- end }}

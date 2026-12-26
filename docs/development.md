@@ -185,7 +185,7 @@ configs/policy.example.json         Valid example policy document
 demo/                               Compose file and image for the README demo
 deploy/helm/                        Helm chart and its test files
 deploy/terraform/                   ECS Fargate + RDS + ALB/WAF + Secrets/KMS stack
-docs/adr/                           Architecture Decision Records (ADR-001 to ADR-005)
+docs/adr/                           Architecture decision records
 internal/audit/                     Encrypted append-only audit recorder
 internal/config/                    Environment config and validation
 internal/contract/                  OpenAPI and policy schema contract tests
@@ -197,6 +197,7 @@ internal/policy/                    Policy loader, RBAC/ABAC engine, auth middle
 internal/problem/                   RFC 9457 Problem Details writer
 internal/server/                    HTTP server, MCP proxy, metrics listener, graceful shutdown
 internal/store/                     Store interface; memory and PostgreSQL implementations
+internal/tools/                     Approved tool definitions, and the client that asks the MCP server for its tools
 migrations/                         Embedded PostgreSQL up/down migrations
 scripts/e2e-demo.sh                 Automated local end-to-end curl demo
 scripts/test-chart.sh               Installs the Helm chart in a kind cluster and tests it

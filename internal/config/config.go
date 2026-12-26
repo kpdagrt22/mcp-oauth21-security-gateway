@@ -27,6 +27,7 @@ const (
 	envOTELServiceName      = "OTEL_SERVICE_NAME"
 	envDatabaseURL          = "GATEWAY_DATABASE_URL"
 	envPolicyPath           = "GATEWAY_POLICY_PATH"
+	envToolsPath            = "GATEWAY_TOOLS_PATH"
 	envOAuthIssuer          = "GATEWAY_OAUTH_ISSUER"
 	envAudience             = "GATEWAY_AUDIENCE"
 	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
@@ -79,6 +80,7 @@ type Config struct {
 
 	DatabaseURL     string
 	PolicyPath      string
+	ToolsPath       string
 	OAuthIssuer     string
 	Audience        string
 	JWTPrivateKey   string
@@ -162,6 +164,7 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envOTELServiceName, &cfg.OTELServiceName)
 	setString(envDatabaseURL, &cfg.DatabaseURL)
 	setString(envPolicyPath, &cfg.PolicyPath)
+	setString(envToolsPath, &cfg.ToolsPath)
 	setString(envOAuthIssuer, &cfg.OAuthIssuer)
 	setString(envAudience, &cfg.Audience)
 	setString(envJWTPrivateKey, &cfg.JWTPrivateKey)

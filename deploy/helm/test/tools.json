@@ -1,0 +1,18 @@
+{
+  "tools": {
+    "tickets.read": {
+      "description": "Development mock tool",
+      "inputSchema": {
+        "type": "object"
+      },
+      "name": "tickets.read"
+    },
+    "tickets.update": {
+      "description": "Development mock tool",
+      "inputSchema": {
+        "type": "object"
+      },
+      "name": "tickets.update"
+    }
+  }
+}

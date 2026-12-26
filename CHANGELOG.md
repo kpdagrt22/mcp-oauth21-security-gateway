@@ -6,9 +6,11 @@
 - **Disabling a client ends its sessions.** With `enabled = false` in `oauth_clients`, a client could not get a new approval, but could keep refreshing a session that it already had. The same applies now when a client is given to another agent. Access tokens that are already issued still work until they expire, 15 minutes by default.
 - **A Helm chart for Kubernetes,** published with each release.
 - **Approvers can sign in with their company account** (OpenID Connect), so MFA and offboarding work as for everything else. A group in the identity provider decides who may approve which agent. (#40)
+- **Block tools that changed after they were approved.** `mcp-gateway tools` writes the tools of the MCP server into a file for review. With `GATEWAY_TOOLS_PATH`, agents can neither see nor call a tool that differs from it. (#41)
 - **The approval page is easier to use** with a keyboard, a screen reader or a dark screen. Thank you, @AnkitPorwal04! (#33)
 - **Read and export the audit trail** with `mcp-gateway audit`, by time, agent, tool and type. Before, only code could decrypt it.
 - **Every audit record is also a log line** with the decision, but without arguments and results, so that a SIEM can follow along.
+- **A `tools/list` result with a second list under another spelling,** such as `Tools`, is refused. Some clients could have read that list, which the policy did not filter.
 
 ## 0.2.0
 

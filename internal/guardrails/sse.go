@@ -7,10 +7,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"net/http"
 )
 
 // ErrResponseTooLarge indicates an upstream response exceeded the limit.
 var ErrResponseTooLarge = errors.New("guardrails: response too large")
+
+// ReadRPCResponse returns the JSON body of an upstream response. For an event
+// stream, that is the message that answers the request. A notification has no
+// requestID and gets no such message.
+func ReadRPCResponse(resp *http.Response, requestID json.RawMessage, maxBytes int64) ([]byte, error) {
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err == nil && mediaType == "text/event-stream" && len(requestID) > 0 {
+		return ReadSSEResponse(resp.Body, requestID, maxBytes)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, ErrResponseTooLarge
+	}
+	return body, nil
+}
 
 // ReadSSEResponse reads a Server-Sent Events stream until the JSON-RPC response
 // to requestID and returns it. It stops there, because a server may keep the
