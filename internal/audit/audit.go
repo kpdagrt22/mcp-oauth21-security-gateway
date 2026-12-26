@@ -173,7 +173,7 @@ func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.Aud
 
 // loggedFields are the parts of a trace that go into the log line. Tool names
 // can come from a refused request, so the values are cut to a sane length.
-var loggedFields = []string{"tool", "outcome", "reason", "rule_id", "client_id", "approver", "approver_subject"}
+var loggedFields = []string{"tool", "outcome", "reason", "rule_id", "client_id", "session_id", "approver", "approver_subject"}
 
 const maxLoggedValue = 256
 

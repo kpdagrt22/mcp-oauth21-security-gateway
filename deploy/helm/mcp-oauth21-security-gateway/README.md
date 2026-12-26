@@ -44,6 +44,7 @@ The published chart starts from version 0.3.0. To try it before that, install it
 - **Block tools that change:** add `--set-file approvedTools=tools.json`. [Approved tools](../../../docs/reference.md#approved-tools) explains how to create the file. To compare it with the MCP server later, run `/app/gateway tools` in a pod.
 - **Changed secrets** need a restart: `kubectl -n mcp-gateway rollout restart deployment`.
 - **Read the audit trail** with `kubectl -n mcp-gateway exec deployment/gateway-mcp-oauth21-security-gateway -- /app/gateway audit -since 24h`. See [the options](../../../docs/reference.md#read-the-audit-trail).
+- **An agent does something wrong?** The [runbook](../../../docs/runbook.md) has the commands to stop it.
 - **Metrics** have their own Service, so that they are not public when the gateway is. For Prometheus, set `serviceMonitor.enabled=true`.
 - **Company login:** put `GATEWAY_OIDC_ISSUER` and `GATEWAY_OIDC_CLIENT_ID` into `env`, and `GATEWAY_OIDC_CLIENT_SECRET` into the Secret. With a network policy, also allow the way to your identity provider. See [Company login](../../../docs/reference.md#company-login).
 - **External Secrets** can fill the Secret instead of step 1, see `externalSecret`.

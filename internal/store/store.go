@@ -33,7 +33,9 @@ type OAuthStore interface {
 
 	CreateAuthCode(ctx context.Context, code AuthCode) error
 	GetAuthCode(ctx context.Context, codeHash []byte) (AuthCode, error)
-	ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID string, now time.Time) (AuthCode, error)
+	// ConsumeAuthCode uses up a code and stores the first refresh token of the
+	// session in one step, so that a session cannot appear after it was ended.
+	ConsumeAuthCode(ctx context.Context, codeHash []byte, first RefreshToken, now time.Time) (AuthCode, error)
 
 	CreateRefreshToken(ctx context.Context, token RefreshToken) error
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (RefreshToken, error)
@@ -89,6 +91,7 @@ type AuthCode struct {
 	CodeChallenge       string
 	CodeChallengeMethod string
 	FamilyID            string
+	ApprovedBy          string // empty before version 0.3.0
 	CreatedAt           time.Time
 	ExpiresAt           time.Time
 	ConsumedAt          *time.Time
@@ -108,6 +111,28 @@ type RefreshToken struct {
 	ExpiresAt      time.Time
 	RevokedAt      *time.Time
 	ReplacedByHash []byte
+	// The approval that started the session, empty before version 0.3.0
+	ApprovedBy string
+	ApprovedAt time.Time
+}
+
+// Session is what an agent has from an approval until the last refresh token
+// expires or somebody ends it. All its refresh tokens have the same family ID.
+type Session struct {
+	ID          string
+	AgentID     string
+	ClientID    string
+	ApprovedBy  string // empty before version 0.3.0
+	Since       time.Time
+	LastRefresh time.Time
+	ExpiresAt   time.Time
+}
+
+// SessionFilter selects sessions. An empty field matches every session.
+type SessionFilter struct {
+	ID       string
+	AgentID  string
+	ClientID string
 }
 
 // AuditEvent is an append-only encrypted audit record. Plaintext trace data is

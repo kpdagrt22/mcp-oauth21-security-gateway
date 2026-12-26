@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/tools"
 )
 
@@ -211,7 +212,7 @@ func TestChangeIsRecordedIfTheAgentHangsUp(t *testing.T) {
 	env, _ := newApprovedToolsEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	env.server.reportTools(ctx, "support-triage", []tools.Tool{{Name: "tickets.read", Status: tools.Missing}}, true)
+	env.server.reportTools(ctx, policy.Principal{Agent: policy.Agent{ID: "support-triage"}}, []tools.Tool{{Name: "tickets.read", Status: tools.Missing}}, true)
 	if got := env.reportedChanges(t); len(got) != 1 {
 		t.Errorf("reported changes = %q, want one", got)
 	}

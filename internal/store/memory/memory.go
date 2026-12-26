@@ -102,10 +102,10 @@ func (s *Store) GetAuthCode(ctx context.Context, codeHash []byte) (store.AuthCod
 	return cloneAuthCode(code), nil
 }
 
-// ConsumeAuthCode atomically marks an authorization code as consumed and binds
-// it to the issued token family. A previously consumed code returns the stored
-// record together with store.ErrAuthCodeReplayed.
-func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID string, now time.Time) (store.AuthCode, error) {
+// ConsumeAuthCode atomically marks an authorization code as consumed and stores
+// the first refresh token of its session. A previously consumed code returns the
+// stored record together with store.ErrAuthCodeReplayed.
+func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, first store.RefreshToken, now time.Time) (store.AuthCode, error) {
 	if err := ctx.Err(); err != nil {
 		return store.AuthCode{}, err
 	}
@@ -124,9 +124,12 @@ func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID s
 		return cloneAuthCode(code), store.ErrAuthCodeExpired
 	}
 
+	if err := s.addRefreshToken(first); err != nil {
+		return store.AuthCode{}, err
+	}
 	consumedAt := now.UTC()
 	code.ConsumedAt = &consumedAt
-	code.FamilyID = familyID
+	code.FamilyID = first.FamilyID
 	s.authCodes[key] = cloneAuthCode(code)
 	return cloneAuthCode(code), nil
 }
@@ -136,12 +139,16 @@ func (s *Store) CreateRefreshToken(ctx context.Context, token store.RefreshToken
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addRefreshToken(token)
+}
+
+// addRefreshToken needs the lock.
+func (s *Store) addRefreshToken(token store.RefreshToken) error {
 	if len(token.TokenHash) == 0 || token.FamilyID == "" {
 		return errors.New("memory store: refresh token hash and family ID are required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	key := string(token.TokenHash)
 	if _, exists := s.refresh[key]; exists {
 		return store.ErrAlreadyExists
@@ -192,15 +199,17 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte,
 	}
 
 	newToken := store.RefreshToken{
-		TokenHash: cloneBytes(newHash),
-		FamilyID:  old.FamilyID,
-		ClientID:  old.ClientID,
-		AgentID:   old.AgentID,
-		Subject:   old.Subject,
-		Audience:  old.Audience,
-		Scopes:    cloneStrings(scopes),
-		CreatedAt: now.UTC(),
-		ExpiresAt: expiresAt.UTC(),
+		TokenHash:  cloneBytes(newHash),
+		FamilyID:   old.FamilyID,
+		ClientID:   old.ClientID,
+		AgentID:    old.AgentID,
+		Subject:    old.Subject,
+		Audience:   old.Audience,
+		Scopes:     cloneStrings(scopes),
+		CreatedAt:  now.UTC(),
+		ExpiresAt:  expiresAt.UTC(),
+		ApprovedBy: old.ApprovedBy,
+		ApprovedAt: old.ApprovedAt,
 	}
 	old.ReplacedByHash = cloneBytes(newHash)
 	s.refresh[oldKey] = cloneRefreshToken(old)

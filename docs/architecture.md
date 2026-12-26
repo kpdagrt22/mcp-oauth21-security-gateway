@@ -85,6 +85,7 @@ flowchart LR
 | Authorization server mix-up | `iss` in every authorization response (RFC 9207) | `internal/oauth/service.go` |
 | Tool authorization bypass / order confusion | All matching rules evaluated; any matching `deny` overrides `allow`; default deny; required scopes and roles enforced | `internal/policy/policy.go`, `internal/policy/condition.go` |
 | Tool poisoning: the MCP server changes a tool after its review | With approved tools, agents get the reviewed definition or nothing; calls to a changed tool are refused, also if the check fails | `internal/tools/`, `internal/server/approvedtools_test.go` |
+| Compromised agent keeps working | `mcp-gateway sessions -end` revokes its tokens in the database, which every request checks; it repeats until no request in progress can add a new one | `internal/store/postgres/sessions_test.go`, `cmd/gateway/sessions_test.go` |
 | Trial mode stays on by mistake | Off by default, and only `true` turns it on; warning at the start and on the approval page, metric `gateway_trial_mode` for an alert | `internal/server/trial_test.go`, `internal/config/config.go` |
 | Slowloris / oversized body / malformed JSON-RPC | `http.Server` timeouts; `http.MaxBytesReader` (413); strict JSON-RPC envelope/response validation (400/502) | `internal/server/server.go`, `internal/guardrails/jsonrpc.go` |
 | Tool abuse / resource exhaustion | Per-agent/per-tool token-bucket limiter returning `429` + `Retry-After` | `internal/guardrails/ratelimit.go`, `internal/server/mcp_test.go` |
@@ -118,9 +119,9 @@ sequenceDiagram
     GW->>DB: Store SHA-256(auth code), challenge, audience, scopes
     GW-->>Agent: 303 redirect_uri?code=...&iss=...&state=... (through the browser)
     Agent->>GW: POST /oauth/token (code, code_verifier, redirect_uri, client_id)
-    GW->>DB: Atomic ConsumeAuthCode (single use, binds family_id)
-    GW->>GW: Verify PKCE S256 constant-time, then sign Ed25519 JWT (iss,sub,aud,exp,iat,jti,scope,agent_id,sid,client_id)
-    GW->>DB: Store SHA-256(refresh token) in family
+    GW->>GW: Verify PKCE S256 constant-time
+    GW->>DB: Use up the code and store SHA-256(refresh token) in one step
+    GW->>GW: Sign Ed25519 JWT (iss,sub,aud,exp,iat,jti,scope,agent_id,sid,client_id)
     GW-->>Agent: access_token + rotating refresh_token (no-store)
     Agent->>GW: POST /mcp (Bearer JWT, JSON-RPC tools/call)
     GW->>DB: IsTokenFamilyActive(sid)

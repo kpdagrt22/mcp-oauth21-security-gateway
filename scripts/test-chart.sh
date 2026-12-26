@@ -76,6 +76,10 @@ if [[ "${denied}" != "billing.refund tickets.read" ]]; then
   exit 1
 fi
 
+step "List the sessions"
+# The demo ends its own session with a stolen refresh token.
+kubectl exec "deployment/${GATEWAY}" -- /app/gateway sessions | grep "No active sessions"
+
 step "Check that no audit record of the two pods is missing"
 kubectl logs --selector app.kubernetes.io/instance=gateway --tail=-1 |
   kubectl exec -i "deployment/${GATEWAY}" -- /app/gateway audit -verify -log -

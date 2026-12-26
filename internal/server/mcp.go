@@ -98,7 +98,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	s.deps.Telemetry.MCPDecision("method_denied")
 	span.SetAttributes(attribute.String("mcp.outcome", "method_denied"))
-	s.recordAuditBestEffort(r.Context(), "mcp.method.denied", principal.Agent.ID, map[string]any{
+	s.recordBestEffort(r.Context(), "mcp.method.denied", principal, map[string]any{
 		"method":  request.Method,
 		"outcome": "denied",
 		"reason":  "method_not_allowlisted",
@@ -181,7 +181,7 @@ func (s *Server) recordRefusal(ctx context.Context, forbidden *refusal, request 
 	if forbidden.retryAfter > 0 {
 		record["retry_after_seconds"] = forbidden.retryAfter
 	}
-	s.recordAuditBestEffort(ctx, eventType, principal.Agent.ID, record)
+	s.recordBestEffort(ctx, eventType, principal, record)
 }
 
 func (f *refusal) write(w http.ResponseWriter) {
@@ -250,7 +250,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		if statusCode != 0 {
 			record["upstream_status"] = statusCode
 		}
-		s.recordAuditBestEffort(ctx, "mcp.upstream.error", principal.Agent.ID, record)
+		s.recordBestEffort(ctx, "mcp.upstream.error", principal, record)
 	}
 
 	upstreamReq = upstreamReq.WithContext(ctx)
@@ -311,7 +311,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		if toolName != "" {
 			eventType = "mcp.tool.accepted"
 		}
-		if err := s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, map[string]any{
+		if err := s.record(ctx, eventType, principal, map[string]any{
 			"method":   request.Method,
 			"tool":     toolName,
 			"outcome":  "accepted",
@@ -357,7 +357,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	if toolName != "" {
 		eventType = "mcp.tool.completed"
 	}
-	if err := s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, map[string]any{
+	if err := s.record(ctx, eventType, principal, map[string]any{
 		"method":   request.Method,
 		"tool":     toolName,
 		"outcome":  "allowed",
@@ -415,8 +415,16 @@ func (s *Server) redactedArguments(toolName string, arguments map[string]any) ma
 	return s.deps.Redactor.RedactArguments(arguments, rules)
 }
 
-func (s *Server) recordAuditBestEffort(ctx context.Context, eventType, agentID string, traceData map[string]any) {
-	if err := s.deps.Audit.Record(ctx, eventType, agentID, traceData); err != nil {
+// record adds the session to an audit record, so that somebody who looks into an
+// incident finds everything that the session did.
+func (s *Server) record(ctx context.Context, eventType string, principal policy.Principal, traceData map[string]any) error {
+	traceData["client_id"] = principal.Claims.ClientID
+	traceData["session_id"] = principal.Claims.SessionID
+	return s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, traceData)
+}
+
+func (s *Server) recordBestEffort(ctx context.Context, eventType string, principal policy.Principal, traceData map[string]any) {
+	if err := s.record(ctx, eventType, principal, traceData); err != nil {
 		s.logger.ErrorContext(ctx, "failed to record security audit event", "event_type", eventType, "error", err)
 	}
 }

@@ -131,6 +131,30 @@ From then on, a tool that changed or is new disappears from `tools/list`, and ca
 
 Not covered: a tool that was harmful from the start, a server that keeps the definition but does something else, and harmful text in results or in the server's `instructions`.
 
+### Sessions
+
+An agent has a session from its approval until its refresh token expires, 30 days after the last use by default. This command shows who is connected:
+
+```sh
+mcp-gateway sessions
+```
+
+It lists the agent, the client, who approved it and when, and the last token refresh. An agent that works refreshes its token about every 15 minutes (`GATEWAY_ACCESS_TOKEN_TTL`). `-agent`, `-client` and `-session` limit the list, and `-json` prints one JSON object per line.
+
+With `-end`, the command ends these sessions immediately, including access tokens that are already issued:
+
+```sh
+mcp-gateway sessions -end -agent support-triage -reason "unexpected refunds"
+```
+
+- It also cancels approvals of this agent or client that were not used yet.
+- To end every session, use `-end -all`.
+- If nothing matches, it exits with status 1, so that you notice a typing mistake.
+- The audit trail gets an `oauth.session.ended` record per session, with the text from `-reason`. The log line for it goes to the output of the command, not to the log of the gateway. The record cannot say who ran the command. In Kubernetes, the audit log of the cluster can.
+- It needs `GATEWAY_DATABASE_URL`, `GATEWAY_TRACE_KEK` and, if you changed it, `GATEWAY_TRACE_KEY_ID`.
+
+The [runbook](runbook.md) has the steps for an agent that does something wrong.
+
 ### Read the audit trail
 
 The audit records are encrypted. This command decrypts and prints them as JSON, one record per line, oldest first:
@@ -146,6 +170,7 @@ mcp-gateway audit -since 24h -type mcp.tool.denied
 - **Filters:** `-since`, `-until`, `-agent`, `-tool` and `-type`. Times are a duration such as `24h`, or a date such as `2026-12-31T00:00:00Z`.
 - **Settings:** it needs `GATEWAY_DATABASE_URL`, `GATEWAY_TRACE_KEK` and, if you changed it, `GATEWAY_TRACE_KEY_ID`. It only reads, so a read-only database user is enough.
 - **In Kubernetes,** run it in a gateway pod: `kubectl exec deployment/<name> -- /app/gateway audit -since 24h`.
+- **One session:** the records of calls contain a `session_id`, the same as in [`mcp-gateway sessions`](#sessions).
 - **Problems:** it reports records that it cannot decrypt, or whose time or type was changed in the database, and then exits with status 1.
 
 #### Check that nothing is missing
@@ -216,7 +241,7 @@ A person has to sign in and approve each client before it gets a token. There ar
 - **[Company login](#company-login)** for teams: the accounts, MFA and groups of your identity provider.
 - **[Passwords](#passwords)** to try the gateway, or if you have no identity provider.
 
-`GATEWAY_APPROVERS` lists who may approve which agent. Agent IDs must exist in the policy file, or the gateway does not start. Removing an approver does not revoke the sessions they approved.
+`GATEWAY_APPROVERS` lists who may approve which agent. Agent IDs must exist in the policy file, or the gateway does not start. Removing an approver does not end the sessions they approved. [`mcp-gateway sessions`](#sessions) shows and ends them.
 
 #### Company login
 
@@ -247,7 +272,7 @@ Good to know:
 - `email` counts only if the provider sets `email_verified`. Entra ID does not, so use groups there.
 - The audit trail contains the name and the provider's permanent ID of the person (`approver_subject`).
 - Passwords do not work while the company login is on, not even as a fallback. If the provider is down, nobody can approve new clients. Existing sessions continue.
-- Somebody who leaves the company can no longer approve, but the agents that they approved keep their sessions.
+- Somebody who leaves the company can no longer approve, but the agents that they approved keep their [sessions](#sessions) until you end them.
 
 #### Passwords
 
@@ -281,7 +306,7 @@ Use a long random password: there is no MFA. Sign-in attempts are limited to 10 
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
 - Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.tools.check`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
-- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
+- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `session_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
 
 ### Prometheus metrics
