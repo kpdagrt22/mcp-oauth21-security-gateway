@@ -39,7 +39,7 @@ services:
       retries: 30
 
   gateway:
-    image: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.2.0
+    image: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.3.0
     ports:
       - "127.0.0.1:18080:8080"
     volumes:

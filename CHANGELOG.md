@@ -1,22 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- **`tools/list` shows an agent only the tools that the policy can allow it.** Before, it showed every tool of the MCP server.
+For teams: company login, a Helm chart, an emergency stop and an audit trail that shows if a record is missing.
+
+**Upgrade if you use 0.2.0,** because of the first security fix below.
+
+**Before you upgrade:** the gateway adds columns and indexes to the database when it starts. PostgreSQL reads the audit table for this, so plan a quiet moment if the table is large. Sessions and settings stay as they are, and you can go back to 0.2.0.
+
+### Security fixes
+
 - **Disabling a client ends its sessions.** With `enabled = false` in `oauth_clients`, a client could not get a new approval, but could keep refreshing a session that it already had. The same applies now when a client is given to another agent. Access tokens that are already issued still work until they expire, 15 minutes by default.
-- **A Helm chart for Kubernetes,** published with each release.
+- **A session can no longer survive its revocation** if the client gets a new token in the same moment, or if the clocks of two gateways differ.
+- **A call can no longer go without an audit record.** Before, there was none if the agent closed the connection before the answer, or if the answer was too large or not valid. The MCP server may have done the work anyway.
+- **A `tools/list` result with a second list under another spelling,** such as `Tools`, is refused. Some clients could have read that list instead of the filtered one.
+
+### New
+
+- **A Helm chart for Kubernetes,** published with each release. The [chart's README](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/v0.3.0/deploy/helm/mcp-oauth21-security-gateway/README.md) has the steps.
 - **Approvers can sign in with their company account** (OpenID Connect), so MFA and offboarding work as for everything else. A group in the identity provider decides who may approve which agent. (#40)
 - **Block tools that changed after they were approved.** `mcp-gateway tools` writes the tools of the MCP server into a file for review. With `GATEWAY_TOOLS_PATH`, agents can neither see nor call a tool that differs from it. (#41)
-- **Emergency stop:** `mcp-gateway sessions` lists who is connected and who approved it. With `-end`, it ends the sessions of an agent, a client or everybody at once. A [runbook](docs/runbook.md) has the steps for an incident. (#44)
-- **A session can no longer survive its revocation** if the client gets a new token in the same moment, or if the clocks of two gateways differ.
+- **Emergency stop:** `mcp-gateway sessions` lists who is connected and who approved it. With `-end`, it ends the sessions of an agent, a client or everybody at once. A [runbook](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/v0.3.0/docs/runbook.md) has the steps for an incident. (#44)
 - **Try a policy without blocking anybody:** with `GATEWAY_TRIAL_MODE=true`, calls that the policy forbids go through, and the audit trail says why they would be refused. (#43)
-- **The approval page is easier to use** with a keyboard, a screen reader or a dark screen. Thank you, @AnkitPorwal04! (#33)
-- **Read and export the audit trail** with `mcp-gateway audit`, by time, agent, tool and type. Before, only code could decrypt it.
-- **Find missing audit records:** `mcp-gateway audit -verify` finds records that somebody deleted, changed or moved in the database. The upgrade adds two columns, for which PostgreSQL reads the audit table once. (#42)
-- **A call can no longer go without an audit record.** Before, there was none if the agent closed the connection before the answer, or if the answer was too large or not valid. The MCP server may have done the work anyway.
-- **Audit records of calls** now contain the client and the session, and records of a rate limit have a `reason`, like the other refused calls.
+- **Read and export the audit trail** with `mcp-gateway audit`, by time, agent, tool and type. Before, only code could decrypt it. (#39)
+- **Find missing audit records:** `mcp-gateway audit -verify` finds records that somebody deleted, changed or moved in the database. It cannot check records from before this version for gaps. (#42)
+
+### Changed
+
+- **`tools/list` shows an agent only the tools that the policy can allow it.** Before, it showed every tool of the MCP server.
 - **Every audit record is also a log line** with the decision, but without arguments and results, so that a SIEM can follow along.
-- **A `tools/list` result with a second list under another spelling,** such as `Tools`, is refused. Some clients could have read that list, which the policy did not filter.
+- **Audit records of calls** now contain the client and the session, and records of a rate limit have a `reason`, like the other refused calls.
+- **The approval page is easier to use** with a keyboard, a screen reader or a dark screen. Thank you, @AnkitPorwal04! (#33)
 
 ## 0.2.0
 
