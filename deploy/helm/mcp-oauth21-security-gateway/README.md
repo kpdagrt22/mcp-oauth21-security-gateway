@@ -23,7 +23,7 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 
    ```bash
    helm install gateway oci://ghcr.io/kpdagrt22/charts/mcp-oauth21-security-gateway \
-     --version 0.3.0 --namespace mcp-gateway \
+     --version 0.4.0 --namespace mcp-gateway \
      --set issuer=https://mcp.example.com \
      --set upstreamUrl=http://my-mcp-server.tools.svc.cluster.local:8080/mcp \
      --set-file policy=policy.json \

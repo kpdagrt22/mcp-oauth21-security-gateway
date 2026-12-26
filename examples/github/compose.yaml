@@ -39,7 +39,7 @@ services:
       retries: 30
 
   gateway:
-    image: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.3.0
+    image: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.0
     ports:
       - "127.0.0.1:18080:8080"
     volumes:
@@ -55,29 +55,13 @@ services:
       GATEWAY_APPROVERS: >-
         [{"username": "alice", "agents": ["repo-triage"],
         "password_hash": "$$2y$$10$$eqUh5VVC9ZKx0uo9TaTnpu4mqu/z5v6XTjn7RE6NHJNMQf28MTM9u"}]
+      # Claude Code may connect, as this agent of policy.json. The gateway loads the
+      # document at this address to learn the rest.
+      GATEWAY_CLIENTS: >-
+        [{"client_id": "https://claude.ai/oauth/claude-code-client-metadata",
+        "agent": "repo-triage"}]
     depends_on:
       postgres:
         condition: service_healthy
       add-token:
-        condition: service_started
-
-  # Registers Claude Code as a client once the gateway has created its tables.
-  register-client:
-    image: postgres:16-alpine
-    environment:
-      PGHOST: postgres
-      PGUSER: gateway
-      PGPASSWORD: example-only
-      PGDATABASE: gateway
-    entrypoint: ["sh", "-c"]
-    command:
-      - |
-        until psql -qc 'SELECT 1 FROM oauth_clients LIMIT 1' >/dev/null 2>&1; do sleep 1; done
-        psql -v ON_ERROR_STOP=1 -c "INSERT INTO oauth_clients
-          (client_id, client_name, agent_id, redirect_uris, allowed_audiences, allowed_scopes, enabled)
-          VALUES ('claude-code', 'Claude Code', 'repo-triage', ARRAY['http://localhost/callback'],
-          ARRAY['http://127.0.0.1:18080/mcp'], ARRAY['mcp:tools:read', 'mcp:tools:call'], true)
-          ON CONFLICT (client_id) DO NOTHING"
-    depends_on:
-      gateway:
         condition: service_started
