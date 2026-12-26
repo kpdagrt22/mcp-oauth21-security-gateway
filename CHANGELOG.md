@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
-- **Connect Claude Code and VS Code without SQL.** List the client and its agent in `GATEWAY_CLIENTS`, or in `clients` of the Helm chart. The gateway reads the rest from the document that the client publishes about itself. (#47)
+Connect Claude Code and VS Code without touching the database.
+
+**Before you upgrade:** nothing to prepare. The gateway removes two foreign keys from the database when it starts, which takes a moment and changes no data. Clients in `oauth_clients` work as before, sessions stay as they are, and you can go back to 0.3.0.
+
+- **Connect Claude Code and VS Code without SQL.** List the client and its agent in `GATEWAY_CLIENTS`, or in `clients` of the Helm chart. The gateway reads the rest from the document that the client publishes about itself. [Connect an MCP client](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/v0.4.0/docs/connect-a-client.md) has the addresses. (#47)
 - **The approval page warns about clients on your own computer,** because any program there can claim to be, for example, Claude Code.
 - **You can delete a client from `oauth_clients`** while it has sessions. They end at the next refresh.
+- **The examples need no database step any more:** [a browser that may only open approved pages](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/v0.4.0/examples/playwright/README.md) and [GitHub, limited to one repository](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/v0.4.0/examples/github/README.md).
+
+With `GATEWAY_CLIENTS`, the gateway needs HTTPS to the websites of the clients that you list, without a proxy. If it has no way to the internet, keep using `oauth_clients`.
 
 ## 0.3.0
 

@@ -30,7 +30,7 @@ claude mcp login my-gateway
 
 Your browser opens the approval page. After an approver signs in, `claude mcp list` shows the server as connected.
 
-`GATEWAY_CLIENTS` comes with the release after 0.3.0. With 0.3.0 and older, use the database, as described below. [Clients](reference.md#clients) in the reference has the details, for example what happens if the document cannot be loaded.
+`GATEWAY_CLIENTS` needs version 0.4.0 or newer. With an older one, use the database, as described below. [Clients](reference.md#clients) in the reference has the details, for example what happens if the document cannot be loaded.
 
 ## Clients without such a document
 

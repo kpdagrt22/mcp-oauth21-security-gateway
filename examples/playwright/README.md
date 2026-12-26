@@ -15,7 +15,7 @@ docker compose up -d
 ## Connect Claude Code
 
 ```bash
-claude mcp add --transport http --client-id claude-code my-browser http://127.0.0.1:18080/mcp
+claude mcp add --transport http my-browser http://127.0.0.1:18080/mcp
 claude mcp login my-browser
 ```
 
