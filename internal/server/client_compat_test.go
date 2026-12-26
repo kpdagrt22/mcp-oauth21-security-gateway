@@ -31,8 +31,9 @@ func TestMCPEventStreamAndSession(t *testing.T) {
 		_, _ = w.Write([]byte("data:\n\ndata: " + response + "\n\n"))
 	})
 	body := toolCallBody(t, 1, "tickets.read", map[string]any{"tenant": "acme-dev"})
+	session := env.server.sessions.sign("session-1", "family-1")
 	rec := env.postWith(t, body, http.Header{
-		"Mcp-Session-Id":       {"session-1"},
+		"Mcp-Session-Id":       {session},
 		"MCP-Protocol-Version": {"2026-07-28"},
 		"Mcp-Method":           {"tools/call"},
 		"Mcp-Name":             {"=?base64?dGlja2V0cy5yZWFk?="},
@@ -46,8 +47,8 @@ func TestMCPEventStreamAndSession(t *testing.T) {
 	if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
 		t.Errorf("Content-Type = %q", got)
 	}
-	if got := rec.Header().Get("Mcp-Session-Id"); got != "session-1" {
-		t.Errorf("Mcp-Session-Id = %q, want session-1", got)
+	if got := rec.Header().Get("Mcp-Session-Id"); got != session {
+		t.Errorf("Mcp-Session-Id = %q, want %q", got, session)
 	}
 
 	sent := env.upstream.all()[0].header

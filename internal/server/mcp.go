@@ -206,6 +206,22 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		writeRPCError(w, http.StatusBadRequest, request.ID, rpcHeaderMismatch, "Header mismatch: "+err.Error())
 		return
 	}
+	if signed := headers.Get(headerSessionID); signed != "" {
+		id, ok := s.sessions.open(signed, principal.Claims.SessionID)
+		if !ok {
+			s.deps.Telemetry.MCPDecision("invalid_request")
+			s.recordBestEffort(r.Context(), "mcp.session.refused", principal, map[string]any{
+				"method":  request.Method,
+				"tool":    toolName,
+				"outcome": "denied",
+				"reason":  "not_started_by_this_sign_in",
+			})
+			// This status tells clients to start a new session.
+			writeRPCError(w, http.StatusNotFound, request.ID, rpcSessionNotFound, "Session not found")
+			return
+		}
+		headers.Set(headerSessionID, id)
+	}
 
 	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.deps.UpstreamURL.String(), bytes.NewReader(request.Raw))
 	if err != nil {
@@ -372,7 +388,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	}
 
 	if sessionID := resp.Header.Get(headerSessionID); sessionID != "" {
-		w.Header().Set(headerSessionID, sessionID)
+		w.Header().Set(headerSessionID, s.sessions.sign(sessionID, principal.Claims.SessionID))
 	}
 	writeRPCBody(w, http.StatusOK, body)
 }

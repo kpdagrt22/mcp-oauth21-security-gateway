@@ -479,7 +479,7 @@ paths:
         - name: Mcp-Session-Id
           in: header
           required: false
-          description: Session issued by the upstream MCP server. Forwarded unchanged.
+          description: Session from an earlier response. Only the sign-in that started it can use it.
           schema:
             type: string
         - name: MCP-Protocol-Version
@@ -511,7 +511,7 @@ paths:
           description: JSON-RPC 2.0 success or error response for a request with an id.
           headers:
             Mcp-Session-Id:
-              description: Session issued by the upstream MCP server, if any.
+              description: Session of the upstream MCP server, if any, with a signature of the gateway.
               schema:
                 type: string
             Cache-Control:
@@ -559,7 +559,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '404':
-          description: The upstream server does not know the session or method.
+          description: The session belongs to another sign-in, or the upstream server does not know the session or method.
           content:
             application/json:
               schema:
