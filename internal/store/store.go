@@ -49,6 +49,12 @@ type AuditStore interface {
 	// ListAuditEvents calls visit for each matching record, oldest first, and
 	// stops at the first error.
 	ListAuditEvents(ctx context.Context, filter AuditFilter, visit func(AuditEvent) error) error
+	// ListAuditChains calls visit for every record: first the ones without a
+	// chain, then chain by chain in the order of their positions.
+	ListAuditChains(ctx context.Context, visit func(AuditEvent) error) error
+	// AuditChainEnds returns the last position in each chain that has a record
+	// since the given time.
+	AuditChainEnds(ctx context.Context, since time.Time) (map[string]int64, error)
 }
 
 // Store is the complete persistence contract used by the gateway.
@@ -115,6 +121,9 @@ type AuditEvent struct {
 	WrappedDEK []byte
 	Nonce      []byte
 	Ciphertext []byte
+	// Chain and Position are empty in records from before version 0.3.0.
+	Chain    string
+	Position int64
 }
 
 // AuditFilter selects audit records. A zero field matches every record.

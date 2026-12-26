@@ -208,6 +208,24 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		span.End()
 	}()
 
+	// The server may have done the work before something went wrong, so each
+	// failure is recorded.
+	recordFailure := func(reason string) {
+		outcome = reason
+		s.deps.Telemetry.MCPDecision("upstream_error")
+		record := map[string]any{
+			"method":  request.Method,
+			"tool":    toolName,
+			"outcome": "upstream_error",
+			"reason":  reason,
+			"request": s.requestTrace(request, toolName, arguments),
+		}
+		if statusCode != 0 {
+			record["upstream_status"] = statusCode
+		}
+		s.recordAuditBestEffort(ctx, "mcp.upstream.error", principal.Agent.ID, record)
+	}
+
 	upstreamReq = upstreamReq.WithContext(ctx)
 	observability.InjectTraceContext(ctx, upstreamReq.Header)
 
@@ -218,21 +236,15 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		status := http.StatusBadGateway
 		code := "upstream_error"
 		title := "Bad Gateway"
-		outcome = "error"
+		reason := "error"
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
 			code = "upstream_timeout"
 			title = "Gateway Timeout"
-			outcome = "timeout"
+			reason = "timeout"
 		}
-		s.deps.Telemetry.MCPDecision("upstream_error")
 		s.logger.WarnContext(ctx, "upstream MCP request failed", "agent_id", principal.Agent.ID, "method", request.Method, "error", err)
-		s.recordAuditBestEffort(ctx, "mcp.upstream.error", principal.Agent.ID, map[string]any{
-			"method":  request.Method,
-			"tool":    toolName,
-			"outcome": "upstream_error",
-			"request": s.requestTrace(request, toolName, arguments),
-		})
+		recordFailure(reason)
 		problem.WriteStatus(w, status, code, title, "The upstream MCP server could not be reached.")
 		return
 	}
@@ -242,14 +254,12 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	body, readErr := guardrails.ReadRPCResponse(resp, request.ID, limit)
 	closeErr := resp.Body.Close()
 	if errors.Is(readErr, guardrails.ErrResponseTooLarge) {
-		outcome = "response_too_large"
-		s.deps.Telemetry.MCPDecision("upstream_error")
+		recordFailure("response_too_large")
 		problem.WriteStatus(w, http.StatusBadGateway, "upstream_response_too_large", "Bad Gateway", "The upstream MCP response exceeds the configured limit.")
 		return
 	}
 	if readErr != nil {
-		outcome = "read_error"
-		s.deps.Telemetry.MCPDecision("upstream_error")
+		recordFailure("read_error")
 		s.logger.WarnContext(ctx, "failed to read upstream MCP response", "agent_id", principal.Agent.ID, "error", readErr)
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an unreadable response.")
 		return
@@ -258,15 +268,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		s.logger.WarnContext(ctx, "failed to close upstream MCP response body", "agent_id", principal.Agent.ID, "error", closeErr)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		outcome = "http_error"
-		s.deps.Telemetry.MCPDecision("upstream_error")
-		s.recordAuditBestEffort(ctx, "mcp.upstream.error", principal.Agent.ID, map[string]any{
-			"method":          request.Method,
-			"tool":            toolName,
-			"outcome":         "upstream_error",
-			"upstream_status": resp.StatusCode,
-			"request":         s.requestTrace(request, toolName, arguments),
-		})
+		recordFailure("http_error")
 		// Clients need these two to negotiate a version, notice an unsupported
 		// method and replace an expired session.
 		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound) && guardrails.IsRPCError(body, request.ID) {
@@ -301,8 +303,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	}
 
 	if err := guardrails.ValidateRPCResponse(body, request.ID); err != nil {
-		outcome = "invalid_response"
-		s.deps.Telemetry.MCPDecision("upstream_error")
+		recordFailure("invalid_response")
 		s.logger.WarnContext(ctx, "upstream returned invalid JSON-RPC response", "agent_id", principal.Agent.ID, "error", err)
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid JSON-RPC response.")
 		return
@@ -312,8 +313,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 			return s.visibleTools(ctx, principal, offered)
 		})
 		if err != nil {
-			outcome = "invalid_response"
-			s.deps.Telemetry.MCPDecision("upstream_error")
+			recordFailure("invalid_response")
 			s.logger.WarnContext(ctx, "upstream returned an invalid tool list", "agent_id", principal.Agent.ID, "error", err)
 			problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid tool list.")
 			return
@@ -321,8 +321,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	}
 	responseValue, err := guardrails.DecodeJSONValue(body)
 	if err != nil {
-		outcome = "invalid_response"
-		s.deps.Telemetry.MCPDecision("upstream_error")
+		recordFailure("invalid_response")
 		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid JSON-RPC response.")
 		return
 	}

@@ -117,6 +117,30 @@ mcp-gateway audit -since 24h -type mcp.tool.denied
 - **In Kubernetes,** run it in a gateway pod: `kubectl exec deployment/<name> -- /app/gateway audit -since 24h`.
 - **Problems:** it reports records that it cannot decrypt, or whose time or type was changed in the database, and then exits with status 1.
 
+#### Check that nothing is missing
+
+Triggers in the database stop changes to the records, but an administrator can switch them off. This command finds records that were deleted, changed or moved:
+
+```sh
+mcp-gateway audit -verify -log gateway.log
+```
+
+```text
+chain 5f0c…: records 118 to 120 are missing
+Checked 4210 records in 6 chains.
+audit: problems found: 1
+```
+
+Each gateway numbers its records in up to four series, called chains. The number is part of the encrypted content, so nobody can close a gap without the key.
+
+- **`-log`** compares with the log of the gateway, where each audit line has a `chain` and a `position`. Only the log shows that the newest records are gone, so send it to a place that the database administrator cannot change. `-` reads from standard input: `kubectl logs --selector app.kubernetes.io/instance=gateway --tail=-1 | kubectl exec -i deployment/<name> -- /app/gateway audit -verify -log -`.
+- **Without `-log`,** the check still finds a cut-off chain if a gateway started afterwards, because the first record of a gateway contains the length of the chains of the last 30 days.
+- **Records from before version 0.3.0** have no number. The check decrypts them and says how many there are.
+
+Not covered: somebody who has the key (`GATEWAY_TRACE_KEK`), and a gateway that was manipulated before it wrote the record.
+
+#### Protect the key
+
 Whoever has the key can read every record, so treat the output like the data itself. Arguments are redacted as the policy says.
 
 ### Argument redaction
@@ -226,7 +250,7 @@ Use a long random password: there is no MFA. Sign-in attempts are limited to 10 
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
 - Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.tools.check`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
-- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id` and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
+- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
 
 ### Prometheus metrics
