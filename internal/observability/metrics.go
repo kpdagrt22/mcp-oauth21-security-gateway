@@ -82,7 +82,33 @@ func NewMetrics() *Metrics {
 		m.unapprovedTools,
 		m.trialMode,
 	)
+	m.startCountersAtZero()
 	return m
+}
+
+// startCountersAtZero shows each counter of events before its first event.
+// Prometheus cannot see an increase without a value from before, so an alert for
+// something that happens once, such as a stolen token, would miss it. The label
+// "other" stays hidden, because nothing should ever use it.
+func (m *Metrics) startCountersAtZero() {
+	for counter, labels := range map[*prometheus.CounterVec]map[string]struct{}{
+		m.oauthEvents:     oauthEvents,
+		m.oauthRejections: oauthReasons,
+		m.mcpDecisions:    mcpDecisions,
+	} {
+		for label := range labels {
+			if label != "other" {
+				counter.WithLabelValues(label)
+			}
+		}
+	}
+	for operation := range auditOps {
+		for outcome := range auditOutcomes {
+			if operation != "other" && outcome != "other" {
+				m.auditOperations.WithLabelValues(operation, outcome)
+			}
+		}
+	}
 }
 
 // Registry exposes the underlying registry for tests and advanced scrapers.

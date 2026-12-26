@@ -344,6 +344,12 @@ The metrics server listens only on `GATEWAY_METRICS_ADDR` (default `:9090`) and 
 | `gateway_trial_mode` | Gauge | none | `1` in [trial mode](#trial-mode), else `0` |
 | `gateway_audit_operations_total` | Counter | `operation` (`encrypt`, `persist`), `outcome` (`success`, `error`) | Audit encryption/persistence outcomes |
 
+The counters for OAuth events, rejections, MCP decisions and audit records start at 0, so an alert sees the first event too. For example, this one tells you that somebody used a stolen token:
+
+```promql
+increase(gateway_oauth_events_total{event="refresh_reuse_detected"}[10m]) > 0
+```
+
 Any unexpected label value is normalized to `other`/`unmatched`. Labels never include agent/user/client IDs, tool names, raw paths, arguments, query strings, or token values.
 
 ### Probes

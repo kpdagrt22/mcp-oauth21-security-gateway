@@ -29,6 +29,29 @@ func gatherMetrics(t *testing.T, metrics *Metrics) string {
 	return string(body)
 }
 
+// Without a value from before, an alert cannot see the first event.
+func TestCountersExistBeforeTheFirstEvent(t *testing.T) {
+	t.Parallel()
+	body := gatherMetrics(t, NewMetrics())
+	for _, expected := range []string{
+		`gateway_oauth_events_total{event="refresh_reuse_detected"} 0`,
+		`gateway_oauth_events_total{event="rejected"} 0`,
+		`gateway_oauth_rejections_total{reason="access_denied"} 0`,
+		`gateway_oauth_rejections_total{reason="invalid_grant"} 0`,
+		`gateway_mcp_decisions_total{decision="deny"} 0`,
+		`gateway_mcp_decisions_total{decision="rate_limited"} 0`,
+		`gateway_audit_operations_total{operation="encrypt",outcome="error"} 0`,
+		`gateway_audit_operations_total{operation="persist",outcome="error"} 0`,
+	} {
+		if !strings.Contains(body, expected+"\n") {
+			t.Errorf("missing after the start: %s", expected)
+		}
+	}
+	if strings.Contains(body, `="other"`) {
+		t.Error("a counter for unexpected values exists before there is one")
+	}
+}
+
 func TestMetricsBoundedLabelsAndSeries(t *testing.T) {
 	t.Parallel()
 	metrics := NewMetrics()

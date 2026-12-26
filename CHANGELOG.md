@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Alerts see the first event.** The metrics for OAuth events, rejections, MCP decisions and audit records now exist from the start, with the value 0. Until now, each one appeared with its first event, and the usual alert for a stolen token missed exactly that one. (#75)
+
 ## 0.4.1
 
 One security fix, and two pages for teams that want to try the gateway.

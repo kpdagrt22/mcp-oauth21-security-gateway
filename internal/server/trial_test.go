@@ -85,7 +85,7 @@ func TestTrialModeReportsWhatThePolicyWouldRefuse(t *testing.T) {
 					"\ngateway_trial_mode 1\n":                             trialMode,
 					"\ngateway_trial_mode 0\n":                             !trialMode,
 					`gateway_mcp_decisions_total{decision="would_deny"} 1`: decision != "",
-					fmt.Sprintf(`gateway_mcp_decisions_total{decision="allow"} %d`+"\n", test.earlier): test.earlier > 0,
+					fmt.Sprintf(`gateway_mcp_decisions_total{decision="allow"} %d`+"\n", test.earlier): true,
 				} {
 					if strings.Contains(metrics, line) != want {
 						t.Errorf("metrics have %q = %t, want %t", line, !want, want)
