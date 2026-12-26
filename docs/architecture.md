@@ -84,6 +84,7 @@ flowchart LR
 | DNS rebinding from a browser | Requests with a foreign `Origin` header are refused before authentication | `internal/server/origin.go` |
 | Authorization server mix-up | `iss` in every authorization response (RFC 9207) | `internal/oauth/service.go` |
 | Tool authorization bypass / order confusion | All matching rules evaluated; any matching `deny` overrides `allow`; default deny; required scopes and roles enforced | `internal/policy/policy.go`, `internal/policy/condition.go` |
+| Tool poisoning: the MCP server changes a tool after its review | With approved tools, agents get the reviewed definition or nothing; calls to a changed tool are refused, also if the check fails | `internal/tools/`, `internal/server/approvedtools_test.go` |
 | Slowloris / oversized body / malformed JSON-RPC | `http.Server` timeouts; `http.MaxBytesReader` (413); strict JSON-RPC envelope/response validation (400/502) | `internal/server/server.go`, `internal/guardrails/jsonrpc.go` |
 | Tool abuse / resource exhaustion | Per-agent/per-tool token-bucket limiter returning `429` + `Retry-After` | `internal/guardrails/ratelimit.go`, `internal/server/mcp_test.go` |
 | PII/token leakage in logs or traces | Trace-only PII/secret scrubbing + policy argument paths (`mask`, keyed HMAC `hash`, `remove`); access logs only bounded fields; tokens never logged | `internal/guardrails/redact.go`, `internal/observability/middleware.go` |
@@ -169,4 +170,5 @@ sequenceDiagram
 - [ADR-004: Approver Sign-In on the Authorization Endpoint](adr/ADR-004-approver-sign-in.md)
 - [ADR-005: Clients That Describe Themselves](adr/ADR-005-clients-that-describe-themselves.md) (proposed)
 - [ADR-006: Company Login for Approvers](adr/ADR-006-company-login.md)
+- [ADR-007: Approved Tool Definitions](adr/ADR-007-approved-tool-definitions.md)
 - [ADR template](adr/000-template.md)

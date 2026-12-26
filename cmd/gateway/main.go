@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/postgres"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/tools"
 )
 
 // version is set at build time.
@@ -37,12 +39,18 @@ var version = "dev"
 const startupTimeout = 30 * time.Second
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "audit" {
-		if err := auditCommand(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintln(os.Stderr, "audit:", err)
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		commands := map[string]func(args []string, stdout, stderr io.Writer) error{
+			"audit": auditCommand,
+			"tools": toolsCommand,
 		}
-		return
+		if command, ok := commands[os.Args[1]]; ok {
+			if err := command(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[1], err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	hashPasswordFlag := flag.Bool("hash-password", false, "read a password from standard input, print its bcrypt hash and exit")
@@ -127,6 +135,11 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("load policy: %w", err)
 	}
 	policyEngine.WithTelemetry(telemetry)
+
+	approvedTools, err := loadApprovedTools(cfg.ToolsPath, policyEngine, logger)
+	if err != nil {
+		return err
+	}
 
 	startupCtx, cancelStartup := context.WithTimeout(ctx, startupTimeout)
 	defer cancelStartup()
@@ -216,6 +229,7 @@ func run(logger *slog.Logger) error {
 		upstreamURL = parsed
 	}
 
+	upstreamClient := server.NewUpstreamHTTPClient(cfg.UpstreamTimeout)
 	deps := server.Dependencies{
 		OAuth:          oauthHandler,
 		Policy:         policyEngine,
@@ -226,8 +240,14 @@ func run(logger *slog.Logger) error {
 		Audit:          auditRecorder,
 		Store:          persistence,
 		UpstreamURL:    upstreamURL,
-		UpstreamClient: server.NewUpstreamHTTPClient(cfg.UpstreamTimeout),
+		UpstreamClient: upstreamClient,
 		Telemetry:      telemetry,
+		ApprovedTools:  approvedTools,
+	}
+	if upstreamURL != nil {
+		deps.ToolClient = &tools.Client{
+			HTTP: upstreamClient, URL: cfg.UpstreamMCPURL, Version: version, MaxBytes: cfg.MaxRequestBytes,
+		}
 	}
 	srv := server.New(cfg, logger, deps)
 	metricsSrv := server.NewMetricsServer(cfg, metrics.Handler(), logger)
@@ -242,6 +262,7 @@ func run(logger *slog.Logger) error {
 		"audience", cfg.Audience,
 		"store", storeKind(cfg),
 		"upstream_configured", upstreamURL != nil,
+		"tools_need_approval", approvedTools != nil,
 	)
 
 	runCtx, cancelRun := context.WithCancel(ctx)

@@ -6,6 +6,9 @@ audience: ""
 upstreamUrl: ""
 # Required: the policy as JSON, usually with --set-file policy=policy.json
 policy: ""
+# The approved tools of the MCP server as JSON, with --set-file approvedTools=tools.json.
+# If set, agents cannot use tools that changed or are new. See docs/reference.md
+approvedTools: ""
 
 # The Secret with GATEWAY_DATABASE_URL, GATEWAY_JWT_PRIVATE_KEY, GATEWAY_TRACE_KEK
 # and GATEWAY_APPROVERS, and with a company login GATEWAY_OIDC_CLIENT_SECRET.

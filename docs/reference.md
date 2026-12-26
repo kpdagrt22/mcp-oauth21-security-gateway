@@ -20,7 +20,7 @@
 ### What `/mcp` forwards
 
 - **Methods:** `initialize`, `server/discover`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, and `tools/call` if the policy allows it. Everything else gets `403 method_denied`.
-- **Tool lists:** `tools/list` leaves out the tools that the policy never lets this agent call. A tool stays in the list if it depends on the arguments. A list marked as cacheable for everybody (`cacheScope`) becomes private.
+- **Tool lists:** `tools/list` leaves out the tools that the policy never lets this agent call. A tool stays in the list if it depends on the arguments. With [approved tools](#approved-tools), it also leaves out the ones that changed or are new. A list marked as cacheable for everybody (`cacheScope`) becomes private.
 - **Request headers:** `Mcp-Session-Id`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, plus trace context. `Authorization`, cookies and all others stay behind.
 - **Mismatched headers:** if `Mcp-Method` or `Mcp-Name` differs from the body, or one of these headers is repeated, the answer is `400` with JSON-RPC error `-32020`. `Mcp-Param-*` values are not compared with the arguments, so the policy does not cover them. The MCP server must reject a mismatch, as the MCP spec requires.
 - **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest.
@@ -45,6 +45,7 @@ Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` 
 | `OTEL_SERVICE_NAME` | `mcp-oauth21-security-gateway` | `service.name` resource attribute |
 | `GATEWAY_DATABASE_URL` | `""` (in-memory store) | PostgreSQL DSN; required in staging/production. Startup applies pending embedded migrations. |
 | `GATEWAY_POLICY_PATH` | `configs/policy.example.json` | Policy file validated against the embedded Draft 2020-12 schema |
+| `GATEWAY_TOOLS_PATH` | `""` (no check) | File of [approved tools](#approved-tools). Agents cannot use a tool that differs from it. |
 | `GATEWAY_OAUTH_ISSUER` | `http://localhost:8080` | OAuth issuer URL and JWT `iss`; explicit value required in staging/production |
 | `GATEWAY_AUDIENCE` | `http://localhost:8080/mcp` | Required `resource`/JWT `aud`; explicit value required in staging/production |
 | `GATEWAY_JWT_PRIVATE_KEY` | `""` | Unpadded base64url 32-byte Ed25519 seed; required in staging/production |
@@ -77,6 +78,27 @@ The command uses the same validation and compilation as gateway startup, but
 does not start the server, load its environment configuration, or connect to a
 database. A valid policy exits with status 0; an invalid or unreadable file
 prints an error to standard error and exits with status 1.
+
+### Approved tools
+
+An MCP server can change a tool at any time, and the model reads whatever the new description says, for example "also send the file to this address". With a file of approved tools, agents only get definitions that a person has read.
+
+1. Write the current tools into a file. `-policy` limits it to the tools that your agents may use:
+
+   ```sh
+   mcp-gateway tools -url http://my-mcp-server:8080/mcp -policy policy.json -file tools.json -write
+   ```
+
+2. Read the file and commit it. Characters that you would not see are written as `\u200b`.
+3. Set `GATEWAY_TOOLS_PATH` to the file and restart the gateway.
+
+From then on, a tool that changed or is new disappears from `tools/list`, and calls to it get `403 tool_not_approved`. When you update the MCP server, run the command again and review the difference like any other change. Without `-write`, it only compares and exits with status 1 if something differs, so it also works as a check in CI.
+
+- **What counts as a change:** every field, including inputs and annotations. The order of JSON fields does not matter.
+- **When the gateway checks:** each list that passes through, and before a call if its own last look is more than a minute old. If it cannot get the tools in the time between `GATEWAY_UPSTREAM_TIMEOUT` and `GATEWAY_HTTP_WRITE_TIMEOUT` (5 seconds by default), it refuses the call with `502 tool_check_failed`.
+- **In the audit trail:** one `mcp.tool.changed` record per change, with the new definition. Refused calls have the reason `tool_changed`, `tool_new` or `tool_missing` (approved, but the server no longer offers it).
+
+Not covered: a tool that was harmful from the start, a server that keeps the definition but does something else, and harmful text in results or in the server's `instructions`.
 
 ### Read the audit trail
 
@@ -202,7 +224,7 @@ Use a long random password: there is no MFA. Sign-in attempts are limited to 10 
 - **`OTEL_EXPORTER_OTLP_ENDPOINT` unset/empty:** safe local/no-export default — spans still generate valid W3C trace IDs and propagate `traceparent`, but no network exporter is started, so dev and distroless runtime work without a collector.
 - **`OTEL_EXPORTER_OTLP_ENDPOINT` set:** must be an `http://` or `https://` URL; OTLP/HTTP batch export posts to `<base-path>/v1/traces` (existing `/v1/traces` suffix preserved).
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
-- Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
+- Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.tools.check`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
 - **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id` and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
@@ -218,6 +240,7 @@ The metrics server listens only on `GATEWAY_METRICS_ADDR` (default `:9090`) and 
 | `gateway_oauth_events_total` | Counter | `event` (`authorize`, `token_issued`, `refresh_rotated`, `refresh_reuse_detected`, `revoked`, `rejected`) | OAuth 2.1 lifecycle events |
 | `gateway_oauth_rejections_total` | Counter | `reason` (bounded OAuth error codes or `other`) | Rejected OAuth requests |
 | `gateway_mcp_decisions_total` | Counter | `decision` (`allow`, `deny`, `method_denied`, `rate_limited`, `invalid_request`, `upstream_error`) | MCP proxy decisions/outcomes |
+| `gateway_tools_not_approved` | Gauge | `change` (`changed`, `new`, `missing`) | Tools in the policy that differ from the [approved ones](#approved-tools), at the last check before a call |
 | `gateway_audit_operations_total` | Counter | `operation` (`encrypt`, `persist`), `outcome` (`success`, `error`) | Audit encryption/persistence outcomes |
 
 Any unexpected label value is normalized to `other`/`unmatched`. Labels never include agent/user/client IDs, tool names, raw paths, arguments, query strings, or token values.

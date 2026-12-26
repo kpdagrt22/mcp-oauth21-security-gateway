@@ -78,6 +78,14 @@ func (t *Telemetry) AuditOperation(operation, outcome string) {
 	t.Metrics.AuditOperation(operation, outcome)
 }
 
+// ToolsNotApproved sets the bounded gauge of tools that differ from their approval.
+func (t *Telemetry) ToolsNotApproved(change string, count int) {
+	if t == nil {
+		return
+	}
+	t.Metrics.ToolsNotApproved(change, count)
+}
+
 // ExtractTraceContext extracts W3C trace context from HTTP headers.
 func ExtractTraceContext(ctx context.Context, headers http.Header) context.Context {
 	return w3cPropagator.Extract(ctx, propagationHeaderCarrier(headers))

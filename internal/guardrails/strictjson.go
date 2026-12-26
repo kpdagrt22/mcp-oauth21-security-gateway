@@ -13,12 +13,35 @@ import (
 // case and keeps the last of two equal keys. Other parsers may not, and would
 // then run a call that the policy never saw.
 func requireUnambiguousJSON(raw []byte) error {
+	return checkJSON(raw, true)
+}
+
+// DecodeUnambiguousJSON decodes one JSON value and keeps the digits of numbers.
+// It refuses repeated keys and invalid UTF-8, because another parser could read
+// such a document differently.
+func DecodeUnambiguousJSON(raw []byte) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if err := requireJSONEOF(decoder); err != nil {
+		return nil, err
+	}
+	if err := checkJSON(raw, false); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+func checkJSON(raw []byte, envelope bool) error {
 	if !utf8.Valid(raw) {
-		return errors.New("body is not valid UTF-8")
+		return errors.New("not valid UTF-8")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	return checkKeys(decoder, true)
+	return checkKeys(decoder, envelope)
 }
 
 func checkKeys(decoder *json.Decoder, envelope bool) error {

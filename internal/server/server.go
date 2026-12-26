@@ -21,6 +21,7 @@ import (
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/problem"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/tools"
 )
 
 type statusPayload struct {
@@ -45,6 +46,10 @@ type Dependencies struct {
 	UpstreamURL    *url.URL
 	UpstreamClient *http.Client
 	Telemetry      *observability.Telemetry
+	// ApprovedTools turns on the check of the upstream's tools. It needs a
+	// ToolClient, or every call is refused.
+	ApprovedTools *tools.Approved
+	ToolClient    *tools.Client
 }
 
 // Server owns the HTTP server lifecycle and its handlers.
@@ -53,6 +58,9 @@ type Server struct {
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
 	deps            Dependencies
+
+	toolCheck        *toolCheck
+	toolCheckTimeout time.Duration
 }
 
 // New builds a Server with hardened HTTP timeouts and configured routes.
@@ -65,6 +73,9 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		logger:          logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
 		deps:            deps,
+		toolCheck:       newToolCheck(),
+		// The part of the time for an answer that the call itself cannot use.
+		toolCheckTimeout: cfg.HTTP.WriteTimeout - cfg.UpstreamTimeout,
 	}
 
 	mux := http.NewServeMux()

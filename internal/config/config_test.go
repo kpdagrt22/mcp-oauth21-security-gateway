@@ -60,6 +60,7 @@ func TestLoadOverrides(t *testing.T) {
 	env[envWriteTimeout] = "20s"
 	env[envHTTPIdleTimeout] = "90s"
 	env[envPolicyPath] = " configs/test-policy.json "
+	env[envToolsPath] = " configs/test-tools.json "
 	env[envTraceKeyID] = "kms-key-1"
 	env[envUpstreamTimeout] = "7s"
 	env[envMaxRequestBytes] = "2048"
@@ -88,7 +89,7 @@ func TestLoadOverrides(t *testing.T) {
 		got.HTTP.WriteTimeout != 20*time.Second || got.HTTP.IdleTimeout != 90*time.Second {
 		t.Errorf("HTTP timeouts = %+v, want 2s/12s/20s/90s", got.HTTP)
 	}
-	if got.DatabaseURL != env[envDatabaseURL] || got.PolicyPath != "configs/test-policy.json" {
+	if got.DatabaseURL != env[envDatabaseURL] || got.PolicyPath != "configs/test-policy.json" || got.ToolsPath != "configs/test-tools.json" {
 		t.Errorf("store/policy config = %+v", got)
 	}
 	if got.OAuthIssuer != env[envOAuthIssuer] || got.Audience != env[envAudience] {

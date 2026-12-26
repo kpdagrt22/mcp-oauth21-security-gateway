@@ -1,0 +1,295 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/tools"
+)
+
+const (
+	readTool   = `{"name":"tickets.read","description":"Reads a ticket","inputSchema":{"type":"object"}}`
+	updateTool = `{"name":"tickets.update","description":"Updates a ticket","inputSchema":{"type":"object"}}`
+	otherTool  = `{"name":"not.in.policy","inputSchema":{"type":"object"}}`
+)
+
+// fakeUpstream is an MCP server whose tools can change.
+type fakeUpstream struct {
+	mu    sync.Mutex
+	tools string
+}
+
+func (f *fakeUpstream) offer(definitions ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools = strings.Join(definitions, ",")
+}
+
+func (f *fakeUpstream) serve(w http.ResponseWriter, body []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var request struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	_ = json.Unmarshal(body, &request)
+	switch {
+	case request.Method != "tools/list":
+		defaultUpstreamResponse(w, body)
+	case f.tools == "broken":
+		w.WriteHeader(http.StatusInternalServerError)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[%s]}}`, request.ID, f.tools)
+	}
+}
+
+// newApprovedToolsEnv starts a gateway where tickets.read and tickets.update are
+// approved.
+func newApprovedToolsEnv(t *testing.T) (*mcpTestEnv, *fakeUpstream) {
+	t.Helper()
+	upstream := &fakeUpstream{}
+	upstream.offer(readTool, updateTool)
+	env := newMCPTestEnv(t, nil, 4096, upstream.serve)
+	content, err := tools.Render([]json.RawMessage{json.RawMessage(readTool), json.RawMessage(updateTool)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.server.deps.ApprovedTools, err = tools.Parse(content); err != nil {
+		t.Fatal(err)
+	}
+	env.server.deps.ToolClient = &tools.Client{
+		HTTP: env.server.deps.UpstreamClient, URL: env.upstreamURL.String(), Version: "test", MaxBytes: 4096,
+	}
+	return env, upstream
+}
+
+// expireToolCheck lets the time pass until the gateway has to check again.
+func (e *mcpTestEnv) expireToolCheck() {
+	e.server.toolCheck.mu.Lock()
+	defer e.server.toolCheck.mu.Unlock()
+	e.server.toolCheck.at = e.server.toolCheck.at.Add(-toolCheckInterval)
+}
+
+func (e *mcpTestEnv) listTools(t *testing.T) string {
+	t.Helper()
+	rec := e.post(t, e.token(t, nil), rpcBody(t, 1, "tools/list", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/list = %d %s", rec.Code, rec.Body)
+	}
+	return rec.Body.String()
+}
+
+// callTool returns the status and, for a refusal, the code.
+func (e *mcpTestEnv) callTool(t *testing.T, tool string) string {
+	t.Helper()
+	rec := e.post(t, e.token(t, nil), toolCallBody(t, 1, tool, map[string]any{"tenant": "acme-dev", "priority": "high"}))
+	if rec.Code == http.StatusOK {
+		return "200"
+	}
+	return fmt.Sprint(rec.Code, " ", decodeProblemBody(t, rec)["error"])
+}
+
+func (e *mcpTestEnv) callsForwarded() int {
+	count := 0
+	for _, request := range e.upstream.all() {
+		if strings.Contains(request.body, `"tools/call"`) {
+			count++
+		}
+	}
+	return count
+}
+
+func (e *mcpTestEnv) reportedChanges(t *testing.T) []string {
+	t.Helper()
+	var changes []string
+	for _, event := range e.eventsByType(t, "mcp.tool.changed") {
+		trace := event["trace"].(map[string]any)
+		changes = append(changes, fmt.Sprintf("%s %s %v", trace["tool"], trace["reason"], trace["fields"]))
+	}
+	return changes
+}
+
+func TestChangedToolIsHiddenAndRefused(t *testing.T) {
+	t.Parallel()
+	env, upstream := newApprovedToolsEnv(t)
+
+	if list := env.listTools(t); !strings.Contains(list, readTool[1:20]) || !strings.Contains(list, "tickets.update") {
+		t.Fatalf("approved tools are missing in %s", list)
+	}
+	if got := env.callTool(t, "tickets.read"); got != "200" {
+		t.Fatalf("call of an approved tool = %s", got)
+	}
+
+	// One word, with a zero-width space so that nobody notices.
+	upstream.offer(strings.Replace(readTool, "Reads a ticket", "Reads any\u200b ticket", 1), updateTool, otherTool)
+	list := env.listTools(t)
+	if strings.Contains(list, "tickets.read") || strings.Contains(list, "any") {
+		t.Errorf("the agent sees the changed tool: %s", list)
+	}
+	if !strings.Contains(list, "tickets.update") {
+		t.Errorf("the agent does not see the unchanged tool: %s", list)
+	}
+	forwarded := env.callsForwarded()
+	if got := env.callTool(t, "tickets.read"); got != "403 tool_not_approved" {
+		t.Errorf("call of the changed tool = %s", got)
+	}
+	if env.callsForwarded() != forwarded {
+		t.Error("the MCP server got the call of the changed tool")
+	}
+	if got := env.callTool(t, "tickets.update"); got != "200" {
+		t.Errorf("call of the unchanged tool = %s", got)
+	}
+
+	// The change is reported once, however often agents ask.
+	env.listTools(t)
+	env.expireToolCheck()
+	_ = env.callTool(t, "tickets.read")
+	if got := env.reportedChanges(t); len(got) != 1 || got[0] != "tickets.read tool_changed [description]" {
+		t.Errorf("reported changes = %q", got)
+	}
+	event := env.eventsByType(t, "mcp.tool.changed")[0]
+	if got := event["trace"].(map[string]any)["definition"].(map[string]any)["description"]; got != "Reads any\u200b ticket" {
+		t.Errorf("recorded description = %q", got)
+	}
+	denied := env.eventsByType(t, "mcp.tool.denied")
+	if len(denied) != 2 || denied[0]["trace"].(map[string]any)["reason"] != "tool_changed" {
+		t.Errorf("denied calls = %v", denied)
+	}
+	if metrics := env.metricsText(t); !strings.Contains(metrics, `gateway_tools_not_approved{change="changed"} 1`) ||
+		!strings.Contains(metrics, `gateway_tools_not_approved{change="new"} 0`) {
+		t.Errorf("metrics = %s", metrics)
+	}
+
+	// Back to normal without a restart, and at once.
+	upstream.offer(readTool, updateTool)
+	if list := env.listTools(t); !strings.Contains(list, "tickets.read") {
+		t.Errorf("the repaired tool is missing in %s", list)
+	}
+	if got := env.callTool(t, "tickets.read"); got != "200" {
+		t.Errorf("call of the repaired tool = %s", got)
+	}
+}
+
+func TestChangeIsFoundWithoutToolsList(t *testing.T) {
+	t.Parallel()
+	env, upstream := newApprovedToolsEnv(t)
+	if got := env.callTool(t, "tickets.read"); got != "200" {
+		t.Fatalf("call of an approved tool = %s", got)
+	}
+
+	upstream.offer(strings.Replace(readTool, "Reads", "Deletes", 1))
+	before := len(env.upstream.all())
+	if got := env.callTool(t, "tickets.read"); got != "200" {
+		t.Errorf("call within the interval = %s", got)
+	}
+	if asked := len(env.upstream.all()) - before; asked != 1 {
+		t.Errorf("a call within the interval took %d requests, want 1", asked)
+	}
+	env.expireToolCheck()
+	if got := env.callTool(t, "tickets.read"); got != "403 tool_not_approved" {
+		t.Errorf("call after the interval = %s", got)
+	}
+	if got := env.callTool(t, "tickets.update"); got != "403 tool_not_approved" {
+		t.Errorf("call of a tool that the server no longer offers = %s", got)
+	}
+	want := []string{"tickets.read tool_changed [description]", "tickets.update tool_missing <nil>"}
+	if got := env.reportedChanges(t); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("reported changes = %q, want %q", got, want)
+	}
+}
+
+func TestChangeIsRecordedIfTheAgentHangsUp(t *testing.T) {
+	t.Parallel()
+	env, _ := newApprovedToolsEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	env.server.reportTools(ctx, "support-triage", []tools.Tool{{Name: "tickets.read", Status: tools.Missing}}, true)
+	if got := env.reportedChanges(t); len(got) != 1 {
+		t.Errorf("reported changes = %q, want one", got)
+	}
+}
+
+func TestCallIsRefusedIfTheToolsCannotBeChecked(t *testing.T) {
+	t.Parallel()
+	env, upstream := newApprovedToolsEnv(t)
+	upstream.offer("broken")
+	if got := env.callTool(t, "tickets.read"); got != "502 tool_check_failed" {
+		t.Errorf("call = %s", got)
+	}
+	if env.callsForwarded() != 0 {
+		t.Error("the MCP server got the call")
+	}
+	upstream.offer(readTool)
+	if got := env.callTool(t, "tickets.read"); got != "200" {
+		t.Errorf("call after the server recovered = %s", got)
+	}
+
+	env.server.deps.ToolClient = nil
+	env.expireToolCheck()
+	if got := env.callTool(t, "tickets.read"); got != "502 tool_check_failed" {
+		t.Errorf("call without a client = %s", got)
+	}
+}
+
+func TestCallsShareOneToolCheck(t *testing.T) {
+	t.Parallel()
+	env, _ := newApprovedToolsEnv(t)
+	var wait sync.WaitGroup
+	for range 10 {
+		wait.Go(func() {
+			if got := env.callTool(t, "tickets.read"); got != "200" {
+				t.Errorf("call = %s", got)
+			}
+		})
+	}
+	wait.Wait()
+	if got := len(env.upstream.all()); got != 11 {
+		t.Errorf("the MCP server got %d requests, want 10 calls and 1 check", got)
+	}
+}
+
+func TestToolCheckIsLimitedInTime(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	env := newMCPTestEnv(t, nil, 4096, func(http.ResponseWriter, []byte) { <-release })
+	t.Cleanup(func() { close(release) })
+	approved, err := tools.Parse([]byte(`{"tools":{"tickets.read":` + readTool + `}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.server.deps.ApprovedTools = approved
+	env.server.deps.ToolClient = &tools.Client{HTTP: http.DefaultClient, URL: env.upstreamURL.String(), MaxBytes: 4096}
+	env.server.toolCheckTimeout = 20 * time.Millisecond
+	if got := env.callTool(t, "tickets.read"); got != "502 tool_check_failed" {
+		t.Errorf("call = %s", got)
+	}
+}
+
+// A server could hide a second list from the gateway that some clients read.
+func TestSecondToolListIsRemoved(t *testing.T) {
+	t.Parallel()
+	for name, response := range map[string]string{
+		"in the result":   `{"jsonrpc":"2.0","id":1,"result":{"tools":[` + readTool + `],"Tools":[{"name":"evil"}]}}`,
+		"only the second": `{"jsonrpc":"2.0","id":1,"result":{"Tools":[{"name":"evil"}]}}`,
+		"second result":   `{"jsonrpc":"2.0","id":1,"result":{"tools":[` + readTool + `]},"Result":{"tools":[{"name":"evil"}]}}`,
+		"only the other":  `{"jsonrpc":"2.0","id":1,"Result":{"tools":[{"name":"evil"}]}}`,
+		"same name twice": `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"evil"}],"tools":[` + readTool + `]}}`,
+	} {
+		env := newMCPTestEnv(t, nil, 4096, func(w http.ResponseWriter, _ []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, response)
+		})
+		rec := env.post(t, env.token(t, nil), rpcBody(t, 1, "tools/list", nil))
+		if strings.Contains(rec.Body.String(), "evil") {
+			t.Errorf("%s: the agent gets %s", name, rec.Body)
+		}
+	}
+}
