@@ -325,7 +325,7 @@ Go on if you can say yes to these:
 - Since step 8, was every refusal right?
 - Can all clients that you need connect?
 - Can you live with the [limitations](../README.md#limitations)?
-- Has your security team read the [threat model](architecture.md)?
+- Has your security team read what the gateway [does not cover](owasp-mcp-top-10.md)?
 
 Then, in this order: [sign in with your company accounts](reference.md#company-login) instead of a password, move to Kubernetes, and add the next MCP server. Each one needs its own gateway.
 

@@ -91,6 +91,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 
 - [The first two weeks: from a trial to full protection](docs/first-two-weeks.md)
 - [Connect an MCP client](docs/connect-a-client.md)
+- [The gateway and the OWASP MCP Top 10](docs/owasp-mcp-top-10.md): each risk, the test for each protection, and what is not covered
 - [Architecture and threat model](docs/architecture.md), with the decision records
 - [API, configuration and observability reference](docs/reference.md)
 - [Runbook: an agent does something wrong](docs/runbook.md)

@@ -459,6 +459,23 @@ func TestMCPLifecycleMethodsAllowed(t *testing.T) {
 	}
 }
 
+func TestMCPServesOnlyTools(t *testing.T) {
+	t.Parallel()
+	env := newMCPTestEnv(t, nil, 4096, nil)
+	token := env.token(t, nil)
+	for _, method := range []string{
+		"resources/list", "resources/read", "resources/subscribe", "resources/templates/list",
+		"prompts/list", "prompts/get", "completion/complete", "logging/setLevel", "Tools/call",
+	} {
+		if rec := env.post(t, token, rpcBody(t, 1, method, nil)); rec.Code != http.StatusForbidden {
+			t.Errorf("%s = %d, want 403", method, rec.Code)
+		}
+	}
+	if calls := env.upstream.all(); len(calls) != 0 {
+		t.Errorf("the MCP server got %d refused requests", len(calls))
+	}
+}
+
 func TestMCPUnknownMethodDeniedAndAudited(t *testing.T) {
 	t.Parallel()
 	env := newMCPTestEnv(t, nil, 4096, nil)

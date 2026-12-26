@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **A guide for the first two weeks.** [It leads you](docs/first-two-weeks.md) from a trial that blocks nothing to full protection, with a folder to start from. Every step has a command and a way to see that it worked. (#58)
+- **One page for your security team.** [The gateway and the OWASP MCP Top 10](docs/owasp-mcp-top-10.md) names the test for each protection, and says what is not covered. (#57)
 - The reference now says that trial mode does not relax the file of approved tools: a tool that is not in it, or that changed, is still refused.
 
 ## 0.4.0
