@@ -115,45 +115,11 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		return
 	}
 
-	decision := s.deps.Policy.AuthorizeWithContext(r.Context(), principal.Agent.ID, principal.Claims.Scopes(), toolName, arguments)
-	if !decision.Allowed {
-		s.deps.Telemetry.MCPDecision("deny")
-		s.recordAuditBestEffort(r.Context(), "mcp.tool.denied", principal.Agent.ID, map[string]any{
-			"method":    request.Method,
-			"tool":      toolName,
-			"outcome":   "denied",
-			"reason":    decision.Reason,
-			"rule_id":   decision.RuleID,
-			"arguments": s.redactedArguments(toolName, arguments),
-		})
-		problem.WriteStatus(w, http.StatusForbidden, "tool_denied", "Forbidden", "The requested tool call is not permitted by policy.")
-		return
-	}
-
-	toolPolicy, ok := s.deps.Policy.Tool(toolName)
-	if !ok {
-		s.deps.Telemetry.MCPDecision("deny")
-		problem.WriteStatus(w, http.StatusForbidden, "tool_denied", "Forbidden", "The requested tool call is not permitted by policy.")
-		return
-	}
-	if toolPolicy.RateLimit != nil {
-		key := guardrails.RateLimitKey(toolPolicy.RateLimit.Scope, principal.Agent.ID, toolName)
-		allowed, retryAfter := s.deps.Limiter.Allow(key, toolPolicy.RateLimit.Requests, toolPolicy.RateLimit.WindowSeconds)
-		if !allowed {
-			retrySeconds := int(retryAfter / time.Second)
-			if retrySeconds < 1 {
-				retrySeconds = 1
-			}
-			w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
-			s.deps.Telemetry.MCPDecision("rate_limited")
-			s.recordAuditBestEffort(r.Context(), "mcp.tool.rate_limited", principal.Agent.ID, map[string]any{
-				"method":              request.Method,
-				"tool":                toolName,
-				"outcome":             "rate_limited",
-				"retry_after_seconds": retrySeconds,
-				"arguments":           s.redactedArguments(toolName, arguments),
-			})
-			problem.WriteStatus(w, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "The per-tool rate limit has been exceeded.")
+	forbidden := s.checkPolicy(r.Context(), principal, toolName, arguments)
+	if forbidden != nil {
+		s.recordRefusal(r.Context(), forbidden, request, principal, toolName, arguments)
+		if !s.trialMode {
+			forbidden.write(w)
 			return
 		}
 	}
@@ -162,8 +128,69 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		return
 	}
 
-	s.deps.Telemetry.MCPDecision("allow")
+	if forbidden == nil {
+		s.deps.Telemetry.MCPDecision("allow")
+	}
 	s.forwardMCP(w, r, request, principal, toolName, arguments)
+}
+
+// refusal says why the policy forbids a call.
+type refusal struct {
+	reason     string
+	ruleID     string
+	retryAfter int // seconds, only for a rate limit
+}
+
+// checkPolicy returns nil if the policy allows the call.
+func (s *Server) checkPolicy(ctx context.Context, principal policy.Principal, toolName string, arguments map[string]any) *refusal {
+	decision := s.deps.Policy.AuthorizeWithContext(ctx, principal.Agent.ID, principal.Claims.Scopes(), toolName, arguments)
+	toolPolicy, ok := s.deps.Policy.Tool(toolName)
+	if !decision.Allowed || !ok {
+		return &refusal{reason: decision.Reason, ruleID: decision.RuleID}
+	}
+	if toolPolicy.RateLimit == nil {
+		return nil
+	}
+	key := guardrails.RateLimitKey(toolPolicy.RateLimit.Scope, principal.Agent.ID, toolName)
+	allowed, retryAfter := s.deps.Limiter.Allow(key, toolPolicy.RateLimit.Requests, toolPolicy.RateLimit.WindowSeconds)
+	if allowed {
+		return nil
+	}
+	return &refusal{reason: "rate_limited", retryAfter: max(1, int(retryAfter/time.Second))}
+}
+
+// recordRefusal counts and records a call that the policy forbids. In trial
+// mode the call goes through all the same, so the record gets its own type.
+func (s *Server) recordRefusal(ctx context.Context, forbidden *refusal, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {
+	eventType, outcome, decision := "mcp.tool.denied", "denied", "deny"
+	if forbidden.retryAfter > 0 {
+		eventType, outcome, decision = "mcp.tool.rate_limited", "rate_limited", "rate_limited"
+	}
+	if s.trialMode {
+		eventType, outcome, decision = "mcp.tool.would_deny", "would_deny", "would_deny"
+	}
+	s.deps.Telemetry.MCPDecision(decision)
+	record := map[string]any{
+		"method":    request.Method,
+		"tool":      toolName,
+		"outcome":   outcome,
+		"reason":    forbidden.reason,
+		"rule_id":   forbidden.ruleID,
+		"arguments": s.redactedArguments(toolName, arguments),
+	}
+	if forbidden.retryAfter > 0 {
+		record["retry_after_seconds"] = forbidden.retryAfter
+	}
+	s.recordAuditBestEffort(ctx, eventType, principal.Agent.ID, record)
+}
+
+func (f *refusal) write(w http.ResponseWriter) {
+	if f.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(f.retryAfter))
+		problem.WriteStatus(w, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "The per-tool rate limit has been exceeded.")
+		return
+	}
+	problem.WriteStatus(w, http.StatusForbidden, "tool_denied", "Forbidden", "The requested tool call is not permitted by policy.")
 }
 
 func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {

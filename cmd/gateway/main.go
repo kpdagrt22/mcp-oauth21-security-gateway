@@ -196,6 +196,7 @@ func run(logger *slog.Logger) error {
 		AccessTokenTTL:  cfg.AccessTokenTTL,
 		RefreshTokenTTL: cfg.RefreshTokenTTL,
 		AuthCodeTTL:     cfg.AuthCodeTTL,
+		TrialMode:       cfg.TrialMode,
 	}, oauth.ServiceDependencies{
 		Store:     persistence,
 		Agents:    policyEngine,
@@ -263,6 +264,7 @@ func run(logger *slog.Logger) error {
 		"store", storeKind(cfg),
 		"upstream_configured", upstreamURL != nil,
 		"tools_need_approval", approvedTools != nil,
+		"trial_mode", cfg.TrialMode,
 	)
 
 	runCtx, cancelRun := context.WithCancel(ctx)

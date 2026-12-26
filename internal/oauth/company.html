@@ -10,7 +10,8 @@
 <main>
 {{if .Ticket}}<h1>{{.Prompt.ClientName}} wants to act as {{.Prompt.AgentID}}</h1>
 <p>Approve this only if you started it yourself.</p>
-<dl>
+{{if .Prompt.TrialMode}}<p class="notice"><strong>Trial mode:</strong> the gateway does not enforce its rules yet. This agent can use every tool of the server.</p>
+{{end}}<dl>
 <dt>Signed in as</dt><dd>{{.Approver}}</dd>
 <dt>Client ID</dt><dd>{{.Request.ClientID}}</dd>
 <dt>Permissions</dt><dd>{{range .Prompt.Scopes}}{{.}}<br>{{end}}</dd>

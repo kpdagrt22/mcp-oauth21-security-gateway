@@ -40,6 +40,9 @@ type ServiceConfig struct {
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 	AuthCodeTTL     time.Duration
+	// TrialMode puts a warning on the approval page, because the agent can do
+	// more than the permissions there say.
+	TrialMode bool
 }
 
 // ServiceDependencies are the collaborators required by Service.
@@ -161,6 +164,7 @@ type ConsentPrompt struct {
 	ClientName string
 	AgentID    string
 	Scopes     []string
+	TrialMode  bool
 }
 
 // validatedAuthorization is a request that passed every check except the
@@ -169,6 +173,12 @@ type validatedAuthorization struct {
 	client      store.Client
 	scopes      []string
 	redirectURL *url.URL
+}
+
+func (s *Service) consentPrompt(valid validatedAuthorization) ConsentPrompt {
+	return ConsentPrompt{
+		ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes, TrialMode: s.cfg.TrialMode,
+	}
 }
 
 // PrepareConsent validates an authorization request and returns what to show
@@ -182,7 +192,7 @@ func (s *Service) PrepareConsent(ctx context.Context, req AuthorizeRequest) (_ C
 	if err != nil {
 		return ConsentPrompt{}, err
 	}
-	return ConsentPrompt{ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes}, nil
+	return s.consentPrompt(valid), nil
 }
 
 // Authorize validates the request and the approver's password, then issues an
@@ -219,7 +229,7 @@ func (s *Service) prepareCompanyApproval(ctx context.Context, req AuthorizeReque
 	if err := s.checkCompanyApprover(ctx, valid.client, who); err != nil {
 		return ConsentPrompt{}, Identity{}, err
 	}
-	return ConsentPrompt{ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes}, who, nil
+	return s.consentPrompt(valid), who, nil
 }
 
 func (s *Service) checkCompanyApprover(ctx context.Context, client store.Client, who Identity) error {

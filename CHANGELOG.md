@@ -7,10 +7,12 @@
 - **A Helm chart for Kubernetes,** published with each release.
 - **Approvers can sign in with their company account** (OpenID Connect), so MFA and offboarding work as for everything else. A group in the identity provider decides who may approve which agent. (#40)
 - **Block tools that changed after they were approved.** `mcp-gateway tools` writes the tools of the MCP server into a file for review. With `GATEWAY_TOOLS_PATH`, agents can neither see nor call a tool that differs from it. (#41)
+- **Try a policy without blocking anybody:** with `GATEWAY_TRIAL_MODE=true`, calls that the policy forbids go through, and the audit trail says why they would be refused. (#43)
 - **The approval page is easier to use** with a keyboard, a screen reader or a dark screen. Thank you, @AnkitPorwal04! (#33)
 - **Read and export the audit trail** with `mcp-gateway audit`, by time, agent, tool and type. Before, only code could decrypt it.
 - **Find missing audit records:** `mcp-gateway audit -verify` finds records that somebody deleted, changed or moved in the database. The upgrade adds two columns, for which PostgreSQL reads the audit table once. (#42)
 - **A call can no longer go without an audit record.** Before, there was none if the agent closed the connection before the answer, or if the answer was too large or not valid. The MCP server may have done the work anyway.
+- **Records of a rate limit** now have a `reason`, like the other refused calls.
 - **Every audit record is also a log line** with the decision, but without arguments and results, so that a SIEM can follow along.
 - **A `tools/list` result with a second list under another spelling,** such as `Tools`, is refused. Some clients could have read that list, which the policy did not filter.
 

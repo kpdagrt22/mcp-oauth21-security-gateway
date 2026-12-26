@@ -79,7 +79,8 @@ func (s *Server) checkTools(ctx context.Context, agentID string) error {
 }
 
 // reportTools records each tool that is not as approved, once per definition.
-// Tools that are not in the policy do not matter, because no agent can use them.
+// Tools that are not in the policy do not matter, because no agent can use them,
+// except in trial mode.
 // The list is complete if it comes from a check, not from an agent's request.
 func (s *Server) reportTools(ctx context.Context, agentID string, compared []tools.Tool, complete bool) {
 	status := make(map[string]tools.Status, len(compared))
@@ -91,7 +92,7 @@ func (s *Server) reportTools(ctx context.Context, agentID string, compared []too
 	c := s.toolCheck
 	c.mu.Lock()
 	for _, tool := range compared {
-		if _, inPolicy := s.deps.Policy.Tool(tool.Name); !inPolicy {
+		if _, inPolicy := s.deps.Policy.Tool(tool.Name); !inPolicy && !s.trialMode {
 			continue
 		}
 		status[tool.Name] = tool.Status
@@ -165,6 +166,10 @@ func (s *Server) visibleTools(ctx context.Context, principal policy.Principal, o
 		if offered, err = s.approvedTools(ctx, principal.Agent.ID, offered); err != nil {
 			return nil, err
 		}
+	}
+	if s.trialMode {
+		// Agents cannot try a tool that they do not see.
+		return offered, nil
 	}
 	visible := make([]json.RawMessage, 0, len(offered))
 	for _, tool := range offered {

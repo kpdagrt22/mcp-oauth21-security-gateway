@@ -46,6 +46,7 @@ Sessions belong to the MCP server. The gateway does not tie an `Mcp-Session-Id` 
 | `GATEWAY_DATABASE_URL` | `""` (in-memory store) | PostgreSQL DSN; required in staging/production. Startup applies pending embedded migrations. |
 | `GATEWAY_POLICY_PATH` | `configs/policy.example.json` | Policy file validated against the embedded Draft 2020-12 schema |
 | `GATEWAY_TOOLS_PATH` | `""` (no check) | File of [approved tools](#approved-tools). Agents cannot use a tool that differs from it. |
+| `GATEWAY_TRIAL_MODE` | `false` | `true` lets calls through that the policy forbids, and records them. See [Trial mode](#trial-mode). |
 | `GATEWAY_OAUTH_ISSUER` | `http://localhost:8080` | OAuth issuer URL and JWT `iss`; explicit value required in staging/production |
 | `GATEWAY_AUDIENCE` | `http://localhost:8080/mcp` | Required `resource`/JWT `aud`; explicit value required in staging/production |
 | `GATEWAY_JWT_PRIVATE_KEY` | `""` | Unpadded base64url 32-byte Ed25519 seed; required in staging/production |
@@ -78,6 +79,36 @@ The command uses the same validation and compilation as gateway startup, but
 does not start the server, load its environment configuration, or connect to a
 database. A valid policy exits with status 0; an invalid or unreadable file
 prints an error to standard error and exits with status 1.
+
+### Trial mode
+
+A new policy can break agents that work today. In trial mode, the gateway lets every tool call through and records the ones that the policy would refuse. **It does not protect the MCP server in this time.**
+
+1. Start the gateway with `GATEWAY_TRIAL_MODE=true` and send your agents through it.
+2. After a few days, list what the policy would refuse, with the number of calls:
+
+   ```sh
+   mcp-gateway audit -since 168h -type mcp.tool.would_deny |
+     jq -r '[.agent_id, .trace.tool, .trace.reason, .trace.rule_id] | @tsv' | sort | uniq -c | sort -rn
+   ```
+
+   ```text
+   41 support-triage	tickets.search	tool_not_found
+    3 support-triage	tickets.update	explicit_deny	deny-critical-priority-for-support
+   ```
+
+3. Decide for each line: change the policy, or change the agent. Without `jq`, the records also contain the arguments of the call.
+4. When nothing unexpected is left, remove `GATEWAY_TRIAL_MODE` and restart. The same calls now get `403`, or `429` for a rate limit.
+
+| Goes through and is recorded | Still refused |
+| --- | --- |
+| Tools that are not in the policy, or that no rule allows | Requests without a valid token |
+| Calls that a rule denies, or whose scope is missing | MCP methods other than the [forwarded ones](#what-mcp-forwards) |
+| Calls over the rate limit | [Tools that changed](#approved-tools) after their approval |
+
+Agents also see every tool in `tools/list`, because they cannot try what they do not see.
+
+So that nobody forgets it, the gateway logs a warning at the start, the approval page says that the agent can use every tool, and the metric `gateway_trial_mode` is `1`. An alert for it takes one line: `gateway_trial_mode == 1`.
 
 ### Approved tools
 
@@ -263,8 +294,9 @@ The metrics server listens only on `GATEWAY_METRICS_ADDR` (default `:9090`) and 
 | `gateway_http_request_duration_seconds` | Histogram | `method`, `route` | HTTP latency on the public listener |
 | `gateway_oauth_events_total` | Counter | `event` (`authorize`, `token_issued`, `refresh_rotated`, `refresh_reuse_detected`, `revoked`, `rejected`) | OAuth 2.1 lifecycle events |
 | `gateway_oauth_rejections_total` | Counter | `reason` (bounded OAuth error codes or `other`) | Rejected OAuth requests |
-| `gateway_mcp_decisions_total` | Counter | `decision` (`allow`, `deny`, `method_denied`, `rate_limited`, `invalid_request`, `upstream_error`) | MCP proxy decisions/outcomes |
+| `gateway_mcp_decisions_total` | Counter | `decision` (`allow`, `deny`, `would_deny`, `method_denied`, `rate_limited`, `invalid_request`, `upstream_error`) | MCP proxy decisions/outcomes |
 | `gateway_tools_not_approved` | Gauge | `change` (`changed`, `new`, `missing`) | Tools in the policy that differ from the [approved ones](#approved-tools), at the last check before a call |
+| `gateway_trial_mode` | Gauge | none | `1` in [trial mode](#trial-mode), else `0` |
 | `gateway_audit_operations_total` | Counter | `operation` (`encrypt`, `persist`), `outcome` (`success`, `error`) | Audit encryption/persistence outcomes |
 
 Any unexpected label value is normalized to `other`/`unmatched`. Labels never include agent/user/client IDs, tool names, raw paths, arguments, query strings, or token values.

@@ -14,7 +14,7 @@ var (
 	httpRoutes    = map[string]struct{}{"well-known": {}, "oauth_authorize": {}, "oauth_callback": {}, "oauth_token": {}, "oauth_revoke": {}, "mcp": {}, "healthz": {}, "readyz": {}, "unmatched": {}}
 	oauthEvents   = map[string]struct{}{"authorize": {}, "token_issued": {}, "refresh_rotated": {}, "refresh_reuse_detected": {}, "revoked": {}, "rejected": {}, "other": {}}
 	oauthReasons  = map[string]struct{}{"access_denied": {}, "invalid_request": {}, "invalid_client": {}, "invalid_grant": {}, "invalid_scope": {}, "invalid_target": {}, "unauthorized_client": {}, "unsupported_grant_type": {}, "unsupported_response_type": {}, "server_error": {}, "other": {}}
-	mcpDecisions  = map[string]struct{}{"allow": {}, "deny": {}, "method_denied": {}, "rate_limited": {}, "invalid_request": {}, "upstream_error": {}, "other": {}}
+	mcpDecisions  = map[string]struct{}{"allow": {}, "deny": {}, "method_denied": {}, "rate_limited": {}, "would_deny": {}, "invalid_request": {}, "upstream_error": {}, "other": {}}
 	auditOps      = map[string]struct{}{"encrypt": {}, "persist": {}, "other": {}}
 	toolChanges   = map[string]struct{}{"changed": {}, "new": {}, "missing": {}, "other": {}}
 	auditOutcomes = map[string]struct{}{"success": {}, "error": {}, "other": {}}
@@ -30,6 +30,7 @@ type Metrics struct {
 	mcpDecisions    *prometheus.CounterVec
 	auditOperations *prometheus.CounterVec
 	unapprovedTools *prometheus.GaugeVec
+	trialMode       prometheus.Gauge
 }
 
 // NewMetrics constructs a dedicated Prometheus registry with gateway metrics.
@@ -66,6 +67,10 @@ func NewMetrics() *Metrics {
 			Name: "gateway_tools_not_approved",
 			Help: "Tools in the policy that differ from their approved definition, at the last check.",
 		}, []string{"change"}),
+		trialMode: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gateway_trial_mode",
+			Help: "Whether calls go through that the policy forbids: 1 for yes, 0 for no.",
+		}),
 	}
 	registry.MustRegister(
 		m.httpRequests,
@@ -75,6 +80,7 @@ func NewMetrics() *Metrics {
 		m.mcpDecisions,
 		m.auditOperations,
 		m.unapprovedTools,
+		m.trialMode,
 	)
 	return m
 }
@@ -145,6 +151,18 @@ func (m *Metrics) ToolsNotApproved(change string, count int) {
 		return
 	}
 	m.unapprovedTools.WithLabelValues(normalizeLabel(change, toolChanges, "other")).Set(float64(count))
+}
+
+// TrialMode sets whether calls go through that the policy forbids.
+func (m *Metrics) TrialMode(on bool) {
+	if m == nil {
+		return
+	}
+	value := 0.0
+	if on {
+		value = 1
+	}
+	m.trialMode.Set(value)
 }
 
 func statusClassFor(status int) string {
