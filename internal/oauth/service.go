@@ -286,6 +286,7 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, signIn fu
 	if err != nil {
 		return AuthorizeResult{}, err
 	}
+	approver, _ := approval["approver"].(string)
 	approval["client_id"] = client.ID
 	approval["scopes"] = valid.scopes
 
@@ -305,6 +306,7 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, signIn fu
 		Scopes:              valid.scopes,
 		CodeChallenge:       req.CodeChallenge,
 		CodeChallengeMethod: pkceMethodS256,
+		ApprovedBy:          approver,
 		CreatedAt:           now,
 		ExpiresAt:           now.Add(s.cfg.AuthCodeTTL),
 	}
@@ -517,9 +519,9 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 	}
 	if code.ConsumedAt != nil {
 		s.revokeFamilyAndAudit(ctx, "oauth.auth_code.replay", code.FamilyID, code.AgentID, now, map[string]any{
-			"client_id": code.ClientID,
-			"family_id": code.FamilyID,
-			"reason":    "authorization_code_replay",
+			"client_id":  code.ClientID,
+			"session_id": code.FamilyID,
+			"reason":     "authorization_code_replay",
 		})
 		return TokenResponse{}, oauthError("invalid_grant", "authorization code has already been used")
 	}
@@ -553,14 +555,30 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 	if err != nil {
 		return TokenResponse{}, fmt.Errorf("oauth: generate token family ID: %w", err)
 	}
-	consumed, err := s.store.ConsumeAuthCode(ctx, codeHash, familyID, now)
+	rawRefresh, err := s.newOpaqueToken()
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("oauth: generate refresh token: %w", err)
+	}
+	consumed, err := s.store.ConsumeAuthCode(ctx, codeHash, store.RefreshToken{
+		TokenHash:  hashOpaqueToken(rawRefresh),
+		FamilyID:   familyID,
+		ClientID:   code.ClientID,
+		AgentID:    code.AgentID,
+		Subject:    subject,
+		Audience:   code.Audience,
+		Scopes:     cloneStrings(code.Scopes),
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(s.cfg.RefreshTokenTTL),
+		ApprovedBy: code.ApprovedBy,
+		ApprovedAt: code.CreatedAt,
+	}, now)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrAuthCodeReplayed):
 			s.revokeFamilyAndAudit(ctx, "oauth.auth_code.replay", consumed.FamilyID, consumed.AgentID, now, map[string]any{
-				"client_id": consumed.ClientID,
-				"family_id": consumed.FamilyID,
-				"reason":    "authorization_code_replay",
+				"client_id":  consumed.ClientID,
+				"session_id": consumed.FamilyID,
+				"reason":     "authorization_code_replay",
 			})
 			return TokenResponse{}, oauthError("invalid_grant", "authorization code has already been used")
 		case errors.Is(err, store.ErrAuthCodeExpired), errors.Is(err, store.ErrNotFound):
@@ -570,36 +588,12 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 		}
 	}
 
-	rawRefresh, err := s.newOpaqueToken()
-	if err != nil {
-		return TokenResponse{}, fmt.Errorf("oauth: generate refresh token: %w", err)
-	}
-	refresh := store.RefreshToken{
-		TokenHash: hashOpaqueToken(rawRefresh),
-		FamilyID:  consumed.FamilyID,
-		ClientID:  consumed.ClientID,
-		AgentID:   consumed.AgentID,
-		Subject:   subject,
-		Audience:  consumed.Audience,
-		Scopes:    cloneStrings(consumed.Scopes),
-		CreatedAt: now,
-		ExpiresAt: now.Add(s.cfg.RefreshTokenTTL),
-	}
-	if err := s.store.CreateRefreshToken(ctx, refresh); err != nil {
-		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", consumed.FamilyID, consumed.AgentID, now, map[string]any{
-			"client_id": consumed.ClientID,
-			"family_id": consumed.FamilyID,
-			"reason":    "refresh_token_persist_failed",
-		})
-		return TokenResponse{}, fmt.Errorf("oauth: persist refresh token: %w", err)
-	}
-
 	accessToken, err := s.signAccessToken(now, consumed.ClientID, consumed.AgentID, subject, consumed.Audience, consumed.FamilyID, consumed.Scopes)
 	if err != nil {
 		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", consumed.FamilyID, consumed.AgentID, now, map[string]any{
-			"client_id": consumed.ClientID,
-			"family_id": consumed.FamilyID,
-			"reason":    "access_token_sign_failed",
+			"client_id":  consumed.ClientID,
+			"session_id": consumed.FamilyID,
+			"reason":     "access_token_sign_failed",
 		})
 		return TokenResponse{}, fmt.Errorf("oauth: sign access token: %w", err)
 	}
@@ -629,9 +623,9 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	if existing.RevokedAt != nil || len(existing.ReplacedByHash) > 0 {
 		s.telemetry.OAuthEvent("refresh_reuse_detected")
 		s.revokeFamilyAndAudit(ctx, "oauth.refresh_token.reuse", existing.FamilyID, existing.AgentID, now, map[string]any{
-			"client_id": existing.ClientID,
-			"family_id": existing.FamilyID,
-			"reason":    "refresh_token_reuse",
+			"client_id":  existing.ClientID,
+			"session_id": existing.FamilyID,
+			"reason":     "refresh_token_reuse",
 		})
 		return TokenResponse{}, oauthError("invalid_grant", "refresh token is no longer active")
 	}
@@ -668,9 +662,9 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 		case errors.Is(err, store.ErrRefreshTokenReuse):
 			s.telemetry.OAuthEvent("refresh_reuse_detected")
 			s.revokeFamilyAndAudit(ctx, "oauth.refresh_token.reuse", rotated.FamilyID, rotated.AgentID, now, map[string]any{
-				"client_id": rotated.ClientID,
-				"family_id": rotated.FamilyID,
-				"reason":    "refresh_token_reuse",
+				"client_id":  rotated.ClientID,
+				"session_id": rotated.FamilyID,
+				"reason":     "refresh_token_reuse",
 			})
 			return TokenResponse{}, oauthError("invalid_grant", "refresh token is no longer active")
 		case errors.Is(err, store.ErrRefreshTokenExpired), errors.Is(err, store.ErrNotFound):
@@ -683,9 +677,9 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	accessToken, err := s.signAccessToken(now, rotated.ClientID, rotated.AgentID, rotated.Subject, rotated.Audience, rotated.FamilyID, rotated.Scopes)
 	if err != nil {
 		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", rotated.FamilyID, rotated.AgentID, now, map[string]any{
-			"client_id": rotated.ClientID,
-			"family_id": rotated.FamilyID,
-			"reason":    "access_token_sign_failed",
+			"client_id":  rotated.ClientID,
+			"session_id": rotated.FamilyID,
+			"reason":     "access_token_sign_failed",
 		})
 		return TokenResponse{}, fmt.Errorf("oauth: sign access token: %w", err)
 	}
@@ -733,9 +727,9 @@ func (s *Service) Revoke(ctx context.Context, token, clientID string) (err error
 			}
 			revoked = true
 			s.recordAudit(ctx, "oauth.token.revoked", refreshRecord.AgentID, map[string]any{
-				"client_id": refreshRecord.ClientID,
-				"family_id": refreshRecord.FamilyID,
-				"reason":    "client_revocation",
+				"client_id":  refreshRecord.ClientID,
+				"session_id": refreshRecord.FamilyID,
+				"reason":     "client_revocation",
 			})
 		}
 		return nil
@@ -751,9 +745,9 @@ func (s *Service) Revoke(ctx context.Context, token, clientID string) (err error
 		}
 		revoked = true
 		s.recordAudit(ctx, "oauth.token.revoked", claims.AgentID, map[string]any{
-			"client_id": claims.ClientID,
-			"family_id": claims.SessionID,
-			"reason":    "client_revocation",
+			"client_id":  claims.ClientID,
+			"session_id": claims.SessionID,
+			"reason":     "client_revocation",
 		})
 	}
 	return nil

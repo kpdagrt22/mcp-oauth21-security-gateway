@@ -14,6 +14,12 @@ func testHash(fill byte) []byte {
 	return bytes.Repeat([]byte{fill}, 32)
 }
 
+func firstToken(family string) store.RefreshToken {
+	return store.RefreshToken{
+		TokenHash: []byte("token of " + family), FamilyID: family, ExpiresAt: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+}
+
 func TestClientLifecycle(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,19 +91,24 @@ func TestAuthCodeConsumeReplayAndExpiry(t *testing.T) {
 	if err != nil || got.ClientID != "client-1" {
 		t.Fatalf("GetAuthCode() = %+v, %v", got, err)
 	}
-	consumed, err := st.ConsumeAuthCode(ctx, hash, "family-1", now)
+	consumed, err := st.ConsumeAuthCode(ctx, hash, firstToken("family-1"), now)
 	if err != nil {
 		t.Fatalf("ConsumeAuthCode() error = %v", err)
 	}
 	if consumed.ConsumedAt == nil || consumed.FamilyID != "family-1" {
 		t.Fatalf("ConsumeAuthCode() = %+v, want consumed with family", consumed)
 	}
-	replayed, err := st.ConsumeAuthCode(ctx, hash, "family-2", now)
+	replayed, err := st.ConsumeAuthCode(ctx, hash, firstToken("family-2"), now)
 	if !errors.Is(err, store.ErrAuthCodeReplayed) {
 		t.Fatalf("replay ConsumeAuthCode() error = %v, want ErrAuthCodeReplayed", err)
 	}
 	if replayed.FamilyID != "family-1" {
 		t.Fatalf("replayed family = %q, want original family-1", replayed.FamilyID)
+	}
+	for family, want := range map[string]bool{"family-1": true, "family-2": false} {
+		if active, err := st.IsTokenFamilyActive(ctx, family, now); err != nil || active != want {
+			t.Errorf("IsTokenFamilyActive(%s) = %v, %v, want %v", family, active, err, want)
+		}
 	}
 
 	expiredHash := testHash(2)
@@ -107,10 +118,10 @@ func TestAuthCodeConsumeReplayAndExpiry(t *testing.T) {
 	if err := st.CreateAuthCode(ctx, expired); err != nil {
 		t.Fatalf("CreateAuthCode(expired) error = %v", err)
 	}
-	if _, err := st.ConsumeAuthCode(ctx, expiredHash, "family-3", now); !errors.Is(err, store.ErrAuthCodeExpired) {
+	if _, err := st.ConsumeAuthCode(ctx, expiredHash, firstToken("family-3"), now); !errors.Is(err, store.ErrAuthCodeExpired) {
 		t.Fatalf("ConsumeAuthCode(expired) error = %v, want ErrAuthCodeExpired", err)
 	}
-	if _, err := st.ConsumeAuthCode(ctx, testHash(9), "family-x", now); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.ConsumeAuthCode(ctx, testHash(9), firstToken("family-x"), now); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("ConsumeAuthCode(missing) error = %v, want ErrNotFound", err)
 	}
 	if err := st.CreateAuthCode(ctx, store.AuthCode{}); err == nil {

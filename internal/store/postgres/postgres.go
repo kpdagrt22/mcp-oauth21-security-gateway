@@ -105,11 +105,11 @@ func (s *Store) CreateAuthCode(ctx context.Context, code store.AuthCode) error {
 		INSERT INTO oauth_auth_codes (
 			code_hash, client_id, agent_id, redirect_uri, audience, scopes,
 			code_challenge, code_challenge_method, family_id,
-			created_at, expires_at, consumed_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			created_at, expires_at, consumed_at, approved_by
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		code.CodeHash, code.ClientID, code.AgentID, code.RedirectURI, code.Audience, code.Scopes,
 		code.CodeChallenge, code.CodeChallengeMethod, nullableString(code.FamilyID),
-		code.CreatedAt, code.ExpiresAt, nullableTime(code.ConsumedAt),
+		code.CreatedAt, code.ExpiresAt, nullableTime(code.ConsumedAt), nullableString(code.ApprovedBy),
 	)
 	return mapStoreError(err)
 }
@@ -117,7 +117,7 @@ func (s *Store) CreateAuthCode(ctx context.Context, code store.AuthCode) error {
 const authCodeColumns = `
 	code_hash, client_id, agent_id, redirect_uri, audience, scopes,
 	code_challenge, code_challenge_method, COALESCE(family_id, ''),
-	created_at, expires_at, consumed_at`
+	created_at, expires_at, consumed_at, COALESCE(approved_by, '')`
 
 func scanAuthCode(row pgx.Row) (store.AuthCode, error) {
 	var code store.AuthCode
@@ -125,7 +125,7 @@ func scanAuthCode(row pgx.Row) (store.AuthCode, error) {
 	err := row.Scan(
 		&code.CodeHash, &code.ClientID, &code.AgentID, &code.RedirectURI,
 		&code.Audience, &code.Scopes, &code.CodeChallenge, &code.CodeChallengeMethod,
-		&code.FamilyID, &code.CreatedAt, &code.ExpiresAt, &consumedAt,
+		&code.FamilyID, &code.CreatedAt, &code.ExpiresAt, &consumedAt, &code.ApprovedBy,
 	)
 	if err != nil {
 		return store.AuthCode{}, err
@@ -147,10 +147,10 @@ func (s *Store) GetAuthCode(ctx context.Context, codeHash []byte) (store.AuthCod
 	return code, nil
 }
 
-// ConsumeAuthCode atomically consumes an authorization code and binds it to a
-// token family. Replaying a consumed code returns the stored record together
-// with store.ErrAuthCodeReplayed.
-func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID string, now time.Time) (store.AuthCode, error) {
+// ConsumeAuthCode atomically consumes an authorization code and stores the first
+// refresh token of its session. Replaying a consumed code returns the stored
+// record together with store.ErrAuthCodeReplayed.
+func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, first store.RefreshToken, now time.Time) (store.AuthCode, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return store.AuthCode{}, fmt.Errorf("begin consume auth code transaction: %w", err)
@@ -171,36 +171,49 @@ func (s *Store) ConsumeAuthCode(ctx context.Context, codeHash []byte, familyID s
 	if _, err := tx.Exec(ctx, `
 		UPDATE oauth_auth_codes
 		SET consumed_at = $2, family_id = $3
-		WHERE code_hash = $1`, codeHash, now.UTC(), familyID,
+		WHERE code_hash = $1`, codeHash, now.UTC(), first.FamilyID,
 	); err != nil {
 		return store.AuthCode{}, mapStoreError(err)
+	}
+	if err := insertRefreshToken(ctx, tx, first); err != nil {
+		return store.AuthCode{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return store.AuthCode{}, fmt.Errorf("commit auth code consumption: %w", err)
 	}
 	consumed := now.UTC()
 	code.ConsumedAt = &consumed
-	code.FamilyID = familyID
+	code.FamilyID = first.FamilyID
 	return code, nil
 }
 
 // CreateRefreshToken inserts a hashed refresh-token record.
 func (s *Store) CreateRefreshToken(ctx context.Context, token store.RefreshToken) error {
-	_, err := s.pool.Exec(ctx, `
+	return insertRefreshToken(ctx, s.pool, token)
+}
+
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func insertRefreshToken(ctx context.Context, db execer, token store.RefreshToken) error {
+	_, err := db.Exec(ctx, `
 		INSERT INTO oauth_refresh_tokens (
 			token_hash, family_id, client_id, agent_id, subject, audience, scopes,
-			created_at, expires_at, revoked_at, replaced_by_hash
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			created_at, expires_at, revoked_at, replaced_by_hash, approved_by, approved_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		token.TokenHash, token.FamilyID, token.ClientID, token.AgentID, token.Subject,
 		token.Audience, token.Scopes, token.CreatedAt, token.ExpiresAt,
 		nullableTime(token.RevokedAt), nullableBytes(token.ReplacedByHash),
+		nullableString(token.ApprovedBy), zeroTimeAsNull(token.ApprovedAt),
 	)
 	return mapStoreError(err)
 }
 
 const refreshColumns = `
 	token_hash, family_id, client_id, agent_id, subject, audience, scopes,
-	created_at, expires_at, revoked_at, COALESCE(replaced_by_hash, ''::bytea)`
+	created_at, expires_at, revoked_at, COALESCE(replaced_by_hash, ''::bytea),
+	COALESCE(approved_by, ''), approved_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -208,15 +221,16 @@ type rowScanner interface {
 
 func scanRefreshToken(row rowScanner) (store.RefreshToken, error) {
 	var token store.RefreshToken
-	var revokedAt pgtype.Timestamptz
+	var revokedAt, approvedAt pgtype.Timestamptz
 	err := row.Scan(
 		&token.TokenHash, &token.FamilyID, &token.ClientID, &token.AgentID,
 		&token.Subject, &token.Audience, &token.Scopes, &token.CreatedAt, &token.ExpiresAt,
-		&revokedAt, &token.ReplacedByHash,
+		&revokedAt, &token.ReplacedByHash, &token.ApprovedBy, &approvedAt,
 	)
 	if err != nil {
 		return store.RefreshToken{}, err
 	}
+	token.ApprovedAt = approvedAt.Time
 	if revokedAt.Valid {
 		revoked := revokedAt.Time.UTC()
 		token.RevokedAt = &revoked
@@ -260,26 +274,20 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte,
 	}
 
 	replacement := store.RefreshToken{
-		TokenHash: newHash,
-		FamilyID:  old.FamilyID,
-		ClientID:  old.ClientID,
-		AgentID:   old.AgentID,
-		Subject:   old.Subject,
-		Audience:  old.Audience,
-		Scopes:    scopes,
-		CreatedAt: now.UTC(),
-		ExpiresAt: expiresAt.UTC(),
+		TokenHash:  newHash,
+		FamilyID:   old.FamilyID,
+		ClientID:   old.ClientID,
+		AgentID:    old.AgentID,
+		Subject:    old.Subject,
+		Audience:   old.Audience,
+		Scopes:     scopes,
+		CreatedAt:  now.UTC(),
+		ExpiresAt:  expiresAt.UTC(),
+		ApprovedBy: old.ApprovedBy,
+		ApprovedAt: old.ApprovedAt,
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO oauth_refresh_tokens (
-			token_hash, family_id, client_id, agent_id, subject, audience, scopes,
-			created_at, expires_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		replacement.TokenHash, replacement.FamilyID, replacement.ClientID, replacement.AgentID,
-		replacement.Subject, replacement.Audience, replacement.Scopes,
-		replacement.CreatedAt, replacement.ExpiresAt,
-	); err != nil {
-		return store.RefreshToken{}, mapStoreError(err)
+	if err := insertRefreshToken(ctx, tx, replacement); err != nil {
+		return store.RefreshToken{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE oauth_refresh_tokens
@@ -299,12 +307,8 @@ func (s *Store) RevokeTokenFamily(ctx context.Context, familyID string, now time
 	if familyID == "" {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE oauth_refresh_tokens
-		SET revoked_at = COALESCE(revoked_at, $2)
-		WHERE family_id = $1`, familyID, now.UTC(),
-	)
-	return mapStoreError(err)
+	_, err := revokeTokens(ctx, s.pool, store.SessionFilter{ID: familyID}, now)
+	return err
 }
 
 // IsTokenFamilyActive reports whether familyID has at least one unrevoked,

@@ -511,7 +511,7 @@ func TestAuthorizationCodeReplayRevokesIssuedFamily(t *testing.T) {
 		t.Errorf("audit agent ID = %q, want %q", events[0].agentID, testAgentID)
 	}
 	trace := events[0].trace.(map[string]any)
-	if trace["family_id"] != claims.SessionID || trace["client_id"] != testClientID {
+	if trace["session_id"] != claims.SessionID || trace["client_id"] != testClientID {
 		t.Errorf("audit trace = %+v", trace)
 	}
 }
@@ -695,7 +695,7 @@ func TestRefreshTokenReuseRevokesWholeFamily(t *testing.T) {
 		t.Fatal("refresh reuse did not emit security audit event")
 	}
 	trace := events[0].trace.(map[string]any)
-	if trace["family_id"] != initialClaims.SessionID || trace["client_id"] != testClientID {
+	if trace["session_id"] != initialClaims.SessionID || trace["client_id"] != testClientID {
 		t.Errorf("refresh reuse audit trace = %+v", trace)
 	}
 

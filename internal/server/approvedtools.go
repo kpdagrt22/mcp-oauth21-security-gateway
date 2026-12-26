@@ -46,7 +46,7 @@ func (c *toolCheck) isFresh() bool {
 
 // checkTools asks the MCP server for its tools and compares them with their
 // approved definitions, at most once per interval.
-func (s *Server) checkTools(ctx context.Context, agentID string) error {
+func (s *Server) checkTools(ctx context.Context, principal policy.Principal) error {
 	if s.toolCheck.isFresh() {
 		return nil
 	}
@@ -74,7 +74,7 @@ func (s *Server) checkTools(ctx context.Context, agentID string) error {
 	}
 	compared := s.deps.ApprovedTools.Compare(offered)
 	compared = append(compared, s.deps.ApprovedTools.Missing(compared)...)
-	s.reportTools(ctx, agentID, compared, true)
+	s.reportTools(ctx, principal, compared, true)
 	return nil
 }
 
@@ -82,7 +82,7 @@ func (s *Server) checkTools(ctx context.Context, agentID string) error {
 // Tools that are not in the policy do not matter, because no agent can use them,
 // except in trial mode.
 // The list is complete if it comes from a check, not from an agent's request.
-func (s *Server) reportTools(ctx context.Context, agentID string, compared []tools.Tool, complete bool) {
+func (s *Server) reportTools(ctx context.Context, principal policy.Principal, compared []tools.Tool, complete bool) {
 	status := make(map[string]tools.Status, len(compared))
 	reported := map[string]string{}
 	count := map[tools.Status]int{}
@@ -136,15 +136,15 @@ func (s *Server) reportTools(ctx context.Context, agentID string, compared []too
 			// contains no data of a call.
 			record["definition"] = json.RawMessage(tools.ShowHidden(tool.Definition))
 		}
-		s.recordAuditBestEffort(ctx, "mcp.tool.changed", agentID, record)
+		s.recordBestEffort(ctx, "mcp.tool.changed", principal, record)
 	}
 }
 
 // approvedTools returns the approved definitions of the offered tools and leaves
 // out the others.
-func (s *Server) approvedTools(ctx context.Context, agentID string, offered []json.RawMessage) ([]json.RawMessage, error) {
+func (s *Server) approvedTools(ctx context.Context, principal policy.Principal, offered []json.RawMessage) ([]json.RawMessage, error) {
 	compared := s.deps.ApprovedTools.Compare(offered)
-	s.reportTools(ctx, agentID, compared, false)
+	s.reportTools(ctx, principal, compared, false)
 	approved := make([]json.RawMessage, 0, len(compared))
 	for _, tool := range compared {
 		if tool.Status != tools.Unchanged {
@@ -163,7 +163,7 @@ func (s *Server) approvedTools(ctx context.Context, agentID string, offered []js
 func (s *Server) visibleTools(ctx context.Context, principal policy.Principal, offered []json.RawMessage) ([]json.RawMessage, error) {
 	if s.deps.ApprovedTools != nil {
 		var err error
-		if offered, err = s.approvedTools(ctx, principal.Agent.ID, offered); err != nil {
+		if offered, err = s.approvedTools(ctx, principal, offered); err != nil {
 			return nil, err
 		}
 	}
@@ -189,11 +189,11 @@ func (s *Server) visibleTools(ctx context.Context, principal policy.Principal, o
 // requireApprovedTool answers the request and returns false if the tool is not
 // as approved, or if the gateway cannot find out.
 func (s *Server) requireApprovedTool(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) bool {
-	ctx, agentID := r.Context(), principal.Agent.ID
-	if err := s.checkTools(ctx, agentID); err != nil {
+	ctx := r.Context()
+	if err := s.checkTools(ctx, principal); err != nil {
 		s.deps.Telemetry.MCPDecision("upstream_error")
-		s.logger.WarnContext(ctx, "could not compare the tools of the MCP server with the approved ones", "agent_id", agentID, "error", err)
-		s.recordAuditBestEffort(ctx, "mcp.upstream.error", agentID, map[string]any{
+		s.logger.WarnContext(ctx, "could not compare the tools of the MCP server with the approved ones", "agent_id", principal.Agent.ID, "error", err)
+		s.recordBestEffort(ctx, "mcp.upstream.error", principal, map[string]any{
 			"method":  request.Method,
 			"tool":    toolName,
 			"outcome": "upstream_error",
@@ -213,7 +213,7 @@ func (s *Server) requireApprovedTool(w http.ResponseWriter, r *http.Request, req
 		status = tools.New // neither offered nor approved
 	}
 	s.deps.Telemetry.MCPDecision("deny")
-	s.recordAuditBestEffort(ctx, "mcp.tool.denied", agentID, map[string]any{
+	s.recordBestEffort(ctx, "mcp.tool.denied", principal, map[string]any{
 		"method":    request.Method,
 		"tool":      toolName,
 		"outcome":   "denied",

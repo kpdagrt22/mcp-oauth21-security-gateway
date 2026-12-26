@@ -69,6 +69,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 - **A person approves each agent.** Nobody gets a token until a listed approver signs in and approves that agent, with their [company login](docs/reference.md#company-login) (OpenID Connect) or a password.
 - **Tokens bound to one agent and one server.** OAuth 2.1 with PKCE `S256`, RFC 8707 audience checks and Ed25519-signed JWTs that expire after 15 minutes.
 - **Stolen refresh tokens stop working.** Every refresh rotates the token. Reusing an old one revokes the whole session, including access tokens already issued.
+- **An emergency stop.** [One command](docs/runbook.md) ends the sessions of an agent at once, including access tokens already issued.
 - **Works with existing MCP clients.** Claude Code and the official TypeScript SDK find the sign-in page and connect. See [Connect an MCP client](docs/connect-a-client.md).
 - **Policy per tool.** Scopes, roles, conditions on the arguments, and rate limits.
 - **Try it on a running system.** In [trial mode](docs/reference.md#trial-mode), nothing is blocked, and you see what the policy would refuse.
@@ -91,6 +92,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 - [Connect an MCP client](docs/connect-a-client.md)
 - [Architecture and threat model](docs/architecture.md), with the decision records
 - [API, configuration and observability reference](docs/reference.md)
+- [Runbook: an agent does something wrong](docs/runbook.md)
 - [Development: step-by-step `curl` flow, tests and CI](docs/development.md)
 - [Deploying on Kubernetes with Helm](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - [Deploying on AWS with Terraform](docs/deploy-aws.md)

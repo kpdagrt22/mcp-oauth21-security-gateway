@@ -41,8 +41,9 @@ const startupTimeout = 30 * time.Second
 func main() {
 	if len(os.Args) > 1 {
 		commands := map[string]func(args []string, stdout, stderr io.Writer) error{
-			"audit": auditCommand,
-			"tools": toolsCommand,
+			"audit":    auditCommand,
+			"sessions": sessionsCommand,
+			"tools":    toolsCommand,
 		}
 		if command, ok := commands[os.Args[1]]; ok {
 			if err := command(os.Args[2:], os.Stdout, os.Stderr); err != nil {
@@ -90,20 +91,21 @@ func main() {
 		Level: slog.LevelInfo,
 	})))
 
-	if err := run(logger); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, logger)
+	stop()
+	if err != nil {
 		logger.Error("gateway exited with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+// run serves until ctx is canceled.
+func run(ctx context.Context, logger *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	tracingProvider, err := observability.SetupTracing(ctx, observability.TracingConfig{
 		Endpoint:    cfg.OTELEndpoint,

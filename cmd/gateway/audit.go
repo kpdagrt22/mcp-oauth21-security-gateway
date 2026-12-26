@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -71,33 +72,13 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
-	}
-	if cfg.DatabaseURL == "" || cfg.TraceKEK == "" {
-		return errors.New("GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required")
-	}
-	kek, err := decodeBase64Key(cfg.TraceKEK)
-	if err != nil {
-		return fmt.Errorf("decode GATEWAY_TRACE_KEK: %w", err)
-	}
-	encryptor, err := newTraceEncryptor(cfg.TraceKeyID, kek)
-	if err != nil {
-		return err
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	persistence, err := postgres.Open(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("open PostgreSQL store: %w", err)
-	}
-	defer persistence.Close()
-	recorder, err := audit.NewRecorder(persistence, encryptor)
+	persistence, recorder, err := openAuditTrail(ctx, nil)
 	if err != nil {
 		return err
 	}
+	defer persistence.Close()
 
 	if *verify {
 		return verifyAudit(ctx, recorder, logged, stdout, stderr)
@@ -115,6 +96,36 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%d records have problems, see above", problems)
 	}
 	return nil
+}
+
+// openAuditTrail connects a command to the database and the audit trail of the
+// gateway. The logger gets a line for each new record.
+func openAuditTrail(ctx context.Context, logger *slog.Logger) (*postgres.Store, *audit.Recorder, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, nil, fmt.Errorf("load configuration: %w", err)
+	}
+	if cfg.DatabaseURL == "" || cfg.TraceKEK == "" {
+		return nil, nil, errors.New("GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required")
+	}
+	kek, err := decodeBase64Key(cfg.TraceKEK)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode GATEWAY_TRACE_KEK: %w", err)
+	}
+	encryptor, err := newTraceEncryptor(cfg.TraceKeyID, kek)
+	if err != nil {
+		return nil, nil, err
+	}
+	persistence, err := postgres.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open PostgreSQL store: %w", err)
+	}
+	recorder, err := audit.NewRecorder(persistence, encryptor, audit.WithLogger(logger))
+	if err != nil {
+		persistence.Close()
+		return nil, nil, err
+	}
+	return persistence, recorder, nil
 }
 
 // maxShownProblems keeps the output readable, for example with the wrong key.

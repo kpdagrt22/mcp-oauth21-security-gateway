@@ -136,21 +136,6 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 	if err := st.CreateAuthCode(ctx, authCode); err != nil {
 		t.Fatalf("CreateAuthCode() error = %v", err)
 	}
-	consumed, err := st.ConsumeAuthCode(ctx, codeHash, testFamilyID, now)
-	if err != nil {
-		t.Fatalf("ConsumeAuthCode() error = %v", err)
-	}
-	if consumed.ConsumedAt == nil || consumed.FamilyID != testFamilyID {
-		t.Fatalf("consumed auth code = %+v", consumed)
-	}
-	replayed, err := st.ConsumeAuthCode(ctx, codeHash, "family-other-0123456789abcdef", now)
-	if !errors.Is(err, store.ErrAuthCodeReplayed) {
-		t.Fatalf("auth code replay error = %v, want ErrAuthCodeReplayed", err)
-	}
-	if replayed.FamilyID != testFamilyID {
-		t.Fatalf("replayed auth code family = %q, want family-1", replayed.FamilyID)
-	}
-
 	oldHash := bytes.Repeat([]byte{0x21}, 32)
 	refreshToken := store.RefreshToken{
 		TokenHash: oldHash,
@@ -163,9 +148,23 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 		CreatedAt: now,
 		ExpiresAt: now.Add(time.Hour),
 	}
-	if err := st.CreateRefreshToken(ctx, refreshToken); err != nil {
-		t.Fatalf("CreateRefreshToken() error = %v", err)
+	consumed, err := st.ConsumeAuthCode(ctx, codeHash, refreshToken, now)
+	if err != nil {
+		t.Fatalf("ConsumeAuthCode() error = %v", err)
 	}
+	if consumed.ConsumedAt == nil || consumed.FamilyID != testFamilyID {
+		t.Fatalf("consumed auth code = %+v", consumed)
+	}
+	secondSession := refreshToken
+	secondSession.FamilyID = "family-other-0123456789abcdef"
+	replayed, err := st.ConsumeAuthCode(ctx, codeHash, secondSession, now)
+	if !errors.Is(err, store.ErrAuthCodeReplayed) {
+		t.Fatalf("auth code replay error = %v, want ErrAuthCodeReplayed", err)
+	}
+	if replayed.FamilyID != testFamilyID {
+		t.Fatalf("replayed auth code family = %q, want family-1", replayed.FamilyID)
+	}
+
 	newHash := bytes.Repeat([]byte{0x22}, 32)
 	rotated, err := st.RotateRefreshToken(ctx, oldHash, newHash, []string{"mcp:tools:read"}, now.Add(2*time.Hour), now)
 	if err != nil {
