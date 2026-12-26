@@ -5,6 +5,9 @@ image:
   repository: mcp-gateway
   tag: chart-test
 replicaCount: 2
+clients:
+  - client_id: https://claude.ai/oauth/claude-code-client-metadata
+    agent: support-triage
 podDisruptionBudget:
   enabled: true
 networkPolicy:

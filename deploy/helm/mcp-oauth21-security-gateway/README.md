@@ -26,12 +26,14 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
      --version 0.3.0 --namespace mcp-gateway \
      --set issuer=https://mcp.example.com \
      --set upstreamUrl=http://my-mcp-server.tools.svc.cluster.local:8080/mcp \
-     --set-file policy=policy.json
+     --set-file policy=policy.json \
+     --set 'clients[0].client_id=https://claude.ai/oauth/claude-code-client-metadata' \
+     --set 'clients[0].agent=support-triage'
    ```
 
 3. Make the gateway reachable at the address in `issuer`, with TLS. The chart can create an Ingress for it (`ingress.enabled=true`).
 
-4. [Register a client](../../../docs/connect-a-client.md).
+4. [Connect a client](../../../docs/connect-a-client.md). `clients` above lets Claude Code connect as the agent `support-triage`, which has to be in your policy.
 
 ## Good to know
 

@@ -48,6 +48,11 @@ func redirectURIAllowed(registered []string, requested string) bool {
 	return false
 }
 
+func isLoopbackURI(raw string) bool {
+	_, ok := loopbackKey(raw)
+	return ok
+}
+
 // loopbackKey returns the URI without its port if it is a loopback http URI.
 func loopbackKey(raw string) (string, bool) {
 	parsed, err := url.Parse(raw)

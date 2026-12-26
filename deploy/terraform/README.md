@@ -69,7 +69,7 @@ terraform apply deploy.tfplan
 
 (Or build/push with your existing CI pipeline using short-lived AWS credentials and OIDC.)
 
-Seed/rotate `oauth_clients` rows in the RDS database through your normal migration/administration path; the example policy agent is `support-triage` (`agent:support-triage`).
+Seed/rotate `oauth_clients` rows in the RDS database through your normal migration/administration path. [`GATEWAY_CLIENTS`](../../docs/reference.md#clients) does not work here, because the tasks have no way to the internet; the example policy agent is `support-triage` (`agent:support-triage`).
 
 ## Configuration Reference
 

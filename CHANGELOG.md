@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Connect Claude Code and VS Code without SQL.** List the client and its agent in `GATEWAY_CLIENTS`, or in `clients` of the Helm chart. The gateway reads the rest from the document that the client publishes about itself. (#47)
+- **The approval page warns about clients on your own computer,** because any program there can claim to be, for example, Claude Code.
+- **You can delete a client from `oauth_clients`** while it has sessions. They end at the next refresh.
+
 ## 0.3.0
 
 For teams: company login, a Helm chart, an emergency stop and an audit trail that shows if a record is missing.

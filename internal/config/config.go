@@ -34,6 +34,7 @@ const (
 	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
 	envTraceKEK             = "GATEWAY_TRACE_KEK"
 	envApprovers            = "GATEWAY_APPROVERS"
+	envClients              = "GATEWAY_CLIENTS"
 	envOIDCIssuer           = "GATEWAY_OIDC_ISSUER"
 	envOIDCClientID         = "GATEWAY_OIDC_CLIENT_ID"
 	envOIDCClientSecret     = "GATEWAY_OIDC_CLIENT_SECRET" //nolint:gosec // The name of a variable, not a secret.
@@ -89,6 +90,7 @@ type Config struct {
 	JWTPrivateKey   string
 	TraceKEK        string
 	Approvers       string
+	Clients         string
 	OIDC            OIDCConfig
 	TraceKeyID      string
 	UpstreamMCPURL  string
@@ -173,6 +175,7 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envJWTPrivateKey, &cfg.JWTPrivateKey)
 	setString(envTraceKEK, &cfg.TraceKEK)
 	setString(envApprovers, &cfg.Approvers)
+	setString(envClients, &cfg.Clients)
 	setString(envOIDCIssuer, &cfg.OIDC.Issuer)
 	setString(envOIDCClientID, &cfg.OIDC.ClientID)
 	setString(envOIDCClientSecret, &cfg.OIDC.ClientSecret)

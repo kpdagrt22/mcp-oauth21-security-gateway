@@ -10,6 +10,13 @@ policy: ""
 # If set, agents cannot use tools that changed or are new. See docs/reference.md
 approvedTools: ""
 
+# Clients that may connect, with the agent of each one. The client_id is the
+# address of the document in which the client describes itself.
+# See docs/connect-a-client.md
+clients: []
+#  - client_id: https://claude.ai/oauth/claude-code-client-metadata
+#    agent: support-triage
+
 # The Secret with GATEWAY_DATABASE_URL, GATEWAY_JWT_PRIVATE_KEY, GATEWAY_TRACE_KEK
 # and GATEWAY_APPROVERS, and with a company login GATEWAY_OIDC_CLIENT_SECRET.
 # Create it yourself, or let External Secrets do it.
@@ -84,7 +91,8 @@ networkPolicy:
   # (podSelector, namespaceSelector or ipBlock). Empty means nobody.
   clients: []
   metrics: []
-  # Rules for the database, the MCP server and, if used, the trace collector
+  # Rules for the database, the MCP server and, if used, the trace collector, the
+  # company login and the websites of the clients above
   egress: []
 
 # Needs the Prometheus Operator
