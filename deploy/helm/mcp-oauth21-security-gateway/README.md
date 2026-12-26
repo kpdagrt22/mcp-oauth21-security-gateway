@@ -33,8 +33,6 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 
 4. [Register a client](../../../docs/connect-a-client.md).
 
-The published chart starts from version 0.3.0. To try it before that, install it from a checkout with `--set image.tag=0.2.0`.
-
 ## Good to know
 
 - **Settings:** [`values.yaml`](values.yaml) explains each one. Everything else from the [reference](../../../docs/reference.md#configuration) goes into `env`, for example `--set env.GATEWAY_UPSTREAM_TIMEOUT=12s`.
