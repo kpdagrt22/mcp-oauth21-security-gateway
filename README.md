@@ -39,7 +39,7 @@ Next, put it in front of a real server: [a browser that may only open approved p
 
 ## Install
 
-- **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.0`
+- **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.1`
 - **Kubernetes:** a [Helm chart](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - **Binaries** for Linux, macOS and Windows: [releases](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/releases)
 

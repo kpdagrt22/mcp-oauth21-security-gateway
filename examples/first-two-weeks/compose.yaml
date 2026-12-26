@@ -3,7 +3,7 @@
 name: mcp-gateway-trial
 
 x-gateway: &gateway
-  image: ${GATEWAY_IMAGE:-ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.0}
+  image: ${GATEWAY_IMAGE:-ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.1}
   read_only: true
   cap_drop: [ALL]
   security_opt:
