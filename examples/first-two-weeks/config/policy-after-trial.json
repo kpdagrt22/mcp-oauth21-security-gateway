@@ -1,0 +1,36 @@
+{
+  "version": "1.0",
+  "agents": [
+    {
+      "id": "first-agent",
+      "subject": "agent:first-agent",
+      "description": "The agent of our trial.",
+      "scopes": ["mcp:tools:call"],
+      "roles": ["user"]
+    }
+  ],
+  "tools": {
+    "get-sum": {
+      "description": "Add two numbers.",
+      "requiredScopes": ["mcp:tools:call"],
+      "rules": [{ "id": "allow-users", "effect": "allow", "roles": ["user"] }]
+    },
+    "get-structured-content": {
+      "description": "The weather, but only for the cities where we have an office.",
+      "requiredScopes": ["mcp:tools:call"],
+      "rules": [
+        {
+          "id": "allow-our-cities",
+          "effect": "allow",
+          "roles": ["user"],
+          "when": {
+            "attribute": "arguments.location",
+            "operator": "in",
+            "value": ["Chicago", "New York"]
+          }
+        }
+      ],
+      "rateLimit": { "requests": 30, "windowSeconds": 60, "scope": "agent" }
+    }
+  }
+}

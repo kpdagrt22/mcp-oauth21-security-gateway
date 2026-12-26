@@ -139,6 +139,9 @@ jobs:
       - name: Run the README demo
         run: docker compose -f demo/compose.yaml up --build --exit-code-from demo
 
+      - name: Run the guide for the first two weeks
+        run: GATEWAY_IMAGE=mcp-gateway:ci-test python3 scripts/test-guide.py
+
   chart:
     name: chart
     runs-on: ubuntu-latest

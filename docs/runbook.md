@@ -40,7 +40,7 @@ mcp-gateway audit -agent support-triage -since 48h > incident.jsonl
 
 ```sh
 # How often did it call which tool, and with which result?
-jq -r 'select(.trace.tool) | [.trace.tool, .trace.outcome, .trace.reason] | @tsv' incident.jsonl | sort | uniq -c
+jq -r 'select((.trace.tool // "") != "") | [.trace.tool, .trace.outcome, .trace.reason] | @tsv' incident.jsonl | sort | uniq -c
 
 # Everything that one session did, with the arguments
 jq 'select(.trace.session_id == "<ID>")' incident.jsonl
