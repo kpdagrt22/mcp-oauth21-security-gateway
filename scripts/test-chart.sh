@@ -10,9 +10,11 @@ CLUSTER="gateway-chart-test"
 GATEWAY="gateway-mcp-oauth21-security-gateway"
 POSTGRES="mirror.gcr.io/library/postgres:16-alpine" # Docker Hub limits downloads
 KUBECONFORM="ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
-# GitHub limits downloads per address, which CI machines share. This is a copy.
-SCHEMAS="https://cdn.jsdelivr.net/gh/yannh/kubernetes-json-schema@master"
-CRD_SCHEMAS="https://cdn.jsdelivr.net/gh/datreeio/CRDs-catalog@6e41066928e40c53fca051e347546547ec96bb43"
+# GitHub limits downloads per address, which CI machines share. These are copies. The
+# server sometimes answers 403 for a file that does not exist, which kubeconform takes
+# as an error. So the template asks the right source: the first one for what is part of
+# Kubernetes, the second one for all other groups.
+SCHEMAS='https://cdn.jsdelivr.net/gh/{{if eq .Group "v1" "apps" "autoscaling" "policy" "networking.k8s.io"}}yannh/kubernetes-json-schema@master/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}{{else}}datreeio/CRDs-catalog@6e41066928e40c53fca051e347546547ec96bb43/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}{{end}}.json'
 values=(--values deploy/helm/test/values.yaml --set-file policy=configs/policy.example.json
   --set-file approvedTools=deploy/helm/test/tools.json)
 
@@ -41,8 +43,7 @@ helm template gateway "${CHART}" "${values[@]}" --values deploy/helm/test/all-op
 check_schemas() {
   docker run --rm -i --volume "${work}/schemas:/schemas" "${KUBECONFORM}" \
     -cache /schemas -strict -summary \
-    -schema-location "${SCHEMAS}/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
-    -schema-location "${CRD_SCHEMAS}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" < "${work}/manifests.yaml"
+    -schema-location "${SCHEMAS}" < "${work}/manifests.yaml"
 }
 install -d -m 777 "${work}/schemas"
 check_schemas || { sleep 20; check_schemas; } # downloads only what is missing
