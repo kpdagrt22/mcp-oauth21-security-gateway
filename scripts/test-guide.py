@@ -234,6 +234,8 @@ def steps(shell, agent, register, before, after):
     after["mcp.tool.completed"] = shows("first-agent\tget-sum", "first-agent\tget-env")
     after["jq -r .trace.tool |"] = shows("1 get-sum", "1 get-env")
     after["-tool get-structured-content"] = shows('1 {"location":"Chicago"}')
+    # So that the calls until now do not fall into the same second as $since.
+    before["-check-policy"] = lambda: time.sleep(1)
     after["-check-policy"] = shows("The policy is valid")
     before['-since "$since"'] = lambda: agent.practise(get_env=200)
     after['-since "$since"'] = only("1 get-env\ttool_not_found")

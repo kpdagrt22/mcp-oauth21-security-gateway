@@ -177,8 +177,8 @@ The finished policy for the practice server is in the folder. Check it, and rest
 ```bash
 cp config/policy-after-trial.json config/policy.json
 gw -check-policy config/policy.json && echo "The policy is valid"
-since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker compose restart gateway
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ```
 
 Work on, then look at what the new policy would refuse:
