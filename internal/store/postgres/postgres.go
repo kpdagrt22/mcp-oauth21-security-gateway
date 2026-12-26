@@ -332,40 +332,66 @@ func (s *Store) IsTokenFamilyActive(ctx context.Context, familyID string, now ti
 // AppendAuditEvent inserts an encrypted audit record. The database trigger
 // rejects updates, deletes, and truncation.
 func (s *Store) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
+	var position *int64
+	if event.Chain != "" {
+		position = &event.Position
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO audit_events (
-			event_id, agent_id, event_type, occurred_at, key_id,
-			wrapped_dek, nonce, ciphertext
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		INSERT INTO audit_events (`+auditColumns+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		event.EventID, event.AgentID, event.EventType, event.OccurredAt,
 		event.KeyID, event.WrappedDEK, event.Nonce, event.Ciphertext,
+		nullableString(event.Chain), position,
 	)
 	return mapStoreError(err)
 }
 
-// GetAuditEvent fetches an encrypted audit record by event ID.
-func (s *Store) GetAuditEvent(ctx context.Context, eventID string) (store.AuditEvent, error) {
+const auditColumns = `event_id, agent_id, event_type, occurred_at, key_id,
+	wrapped_dek, nonce, ciphertext, chain_id, chain_position`
+
+func scanAuditEvent(row pgx.Row) (store.AuditEvent, error) {
 	var event store.AuditEvent
-	err := s.pool.QueryRow(ctx, `
-		SELECT event_id, agent_id, event_type, occurred_at, key_id,
-		       wrapped_dek, nonce, ciphertext
-		FROM audit_events
-		WHERE event_id = $1`, eventID,
-	).Scan(
+	var chain *string
+	var position *int64
+	if err := row.Scan(
 		&event.EventID, &event.AgentID, &event.EventType, &event.OccurredAt,
-		&event.KeyID, &event.WrappedDEK, &event.Nonce, &event.Ciphertext,
-	)
-	if err != nil {
+		&event.KeyID, &event.WrappedDEK, &event.Nonce, &event.Ciphertext, &chain, &position,
+	); err != nil {
 		return store.AuditEvent{}, mapStoreError(err)
+	}
+	if chain != nil && position != nil {
+		event.Chain, event.Position = *chain, *position
 	}
 	return event, nil
 }
 
+func (s *Store) visitAuditEvents(ctx context.Context, visit func(store.AuditEvent) error, query string, args ...any) error {
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		event, err := scanAuditEvent(rows)
+		if err != nil {
+			return err
+		}
+		if err := visit(event); err != nil {
+			return err
+		}
+	}
+	return mapStoreError(rows.Err())
+}
+
+// GetAuditEvent fetches an encrypted audit record by event ID.
+func (s *Store) GetAuditEvent(ctx context.Context, eventID string) (store.AuditEvent, error) {
+	return scanAuditEvent(s.pool.QueryRow(ctx, `SELECT `+auditColumns+` FROM audit_events WHERE event_id = $1`, eventID))
+}
+
 // ListAuditEvents calls visit for each matching audit record, oldest first.
 func (s *Store) ListAuditEvents(ctx context.Context, filter store.AuditFilter, visit func(store.AuditEvent) error) error {
-	rows, err := s.pool.Query(ctx, `
-		SELECT event_id, agent_id, event_type, occurred_at, key_id,
-		       wrapped_dek, nonce, ciphertext
+	return s.visitAuditEvents(ctx, visit, `
+		SELECT `+auditColumns+`
 		FROM audit_events
 		WHERE ($1::timestamptz IS NULL OR occurred_at >= $1)
 		  AND ($2::timestamptz IS NULL OR occurred_at < $2)
@@ -375,23 +401,49 @@ func (s *Store) ListAuditEvents(ctx context.Context, filter store.AuditFilter, v
 		zeroTimeAsNull(filter.Since), zeroTimeAsNull(filter.Until),
 		nullableString(filter.AgentID), nullableString(filter.EventType),
 	)
+}
+
+// ListAuditChains calls visit for every audit record, chain by chain.
+func (s *Store) ListAuditChains(ctx context.Context, visit func(store.AuditEvent) error) error {
+	if err := s.visitAuditEvents(ctx, visit, `
+		SELECT `+auditColumns+` FROM audit_events WHERE chain_id IS NULL`); err != nil {
+		return err
+	}
+	return s.visitAuditEvents(ctx, visit, `
+		SELECT `+auditColumns+` FROM audit_events WHERE chain_id IS NOT NULL
+		ORDER BY chain_id, chain_position`)
+}
+
+// AuditChainEnds returns the last position in each recently used chain. It jumps
+// from chain to chain in the index instead of reading every record.
+func (s *Store) AuditChainEnds(ctx context.Context, since time.Time) (map[string]int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH RECURSIVE chains AS (
+			(SELECT chain_id FROM audit_events WHERE chain_id IS NOT NULL ORDER BY chain_id LIMIT 1)
+			UNION ALL
+			SELECT (SELECT chain_id FROM audit_events WHERE chain_id > chains.chain_id ORDER BY chain_id LIMIT 1)
+			FROM chains WHERE chains.chain_id IS NOT NULL
+		)
+		SELECT chain_end.chain_id, chain_end.chain_position
+		FROM chains CROSS JOIN LATERAL (
+			SELECT chain_id, chain_position, occurred_at FROM audit_events
+			WHERE chain_id = chains.chain_id ORDER BY chain_position DESC LIMIT 1
+		) AS chain_end
+		WHERE chain_end.occurred_at >= $1`, since)
 	if err != nil {
-		return mapStoreError(err)
+		return nil, mapStoreError(err)
 	}
 	defer rows.Close()
+	ends := map[string]int64{}
 	for rows.Next() {
-		var event store.AuditEvent
-		if err := rows.Scan(
-			&event.EventID, &event.AgentID, &event.EventType, &event.OccurredAt,
-			&event.KeyID, &event.WrappedDEK, &event.Nonce, &event.Ciphertext,
-		); err != nil {
-			return mapStoreError(err)
+		var chain string
+		var position int64
+		if err := rows.Scan(&chain, &position); err != nil {
+			return nil, mapStoreError(err)
 		}
-		if err := visit(event); err != nil {
-			return err
-		}
+		ends[chain] = position
 	}
-	return mapStoreError(rows.Err())
+	return ends, mapStoreError(rows.Err())
 }
 
 // MigrateUp applies all pending embedded migrations.

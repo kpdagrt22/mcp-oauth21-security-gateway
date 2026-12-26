@@ -87,7 +87,7 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 		t.Fatalf("iterate columns: %v", err)
 	}
 	rows.Close()
-	expectedColumns := []string{"event_id", "agent_id", "event_type", "occurred_at", "key_id", "wrapped_dek", "nonce", "ciphertext"}
+	expectedColumns := []string{"event_id", "agent_id", "event_type", "occurred_at", "key_id", "wrapped_dek", "nonce", "ciphertext", "chain_id", "chain_position"}
 	if strings.Join(columns, ",") != strings.Join(expectedColumns, ",") {
 		t.Fatalf("audit_events columns = %v, want only encrypted fields %v", columns, expectedColumns)
 	}

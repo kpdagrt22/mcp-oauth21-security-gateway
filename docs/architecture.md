@@ -90,6 +90,8 @@ flowchart LR
 | PII/token leakage in logs or traces | Trace-only PII/secret scrubbing + policy argument paths (`mask`, keyed HMAC `hash`, `remove`); access logs only bounded fields; tokens never logged | `internal/guardrails/redact.go`, `internal/observability/middleware.go` |
 | Plaintext audit data in DB/backups | Per-record random DEK + 12-byte AES-256-GCM nonce; canonical AAD bound to `event_id` + `agent_id`; no plaintext trace column | `internal/crypto/envelope/`, `internal/audit/audit.go` |
 | Audit tampering/deletion | PostgreSQL `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers raise `audit_events is append-only` | `migrations/0001_initial_schema.up.sql`, `internal/store/postgres/postgres_integration_test.go` |
+| Database administrator removes or changes audit records | Each record has a number in its encrypted content; `audit -verify` finds gaps, changes and, with the log, a cut-off end | `internal/audit/chain.go`, `internal/store/postgres/audit_chain_test.go` |
+| Agent hangs up to avoid an audit record | Records are written even if the request is canceled | `internal/audit/audit.go`, `internal/server/mcp_test.go` |
 | Upstream TLS downgrade / SSRF redirect | Upstream `http.Transport` enforces `TLSClientConfig.MinVersion = tls.VersionTLS12`; redirects disabled; upstream URL is validated operator configuration; client Authorization header not forwarded | `internal/server/mcp.go`, `deploy/terraform/network.tf` |
 | Secret sprawl / static credentials | Public clients with PKCE; Secrets Manager for signing seed/KEK/DB URL in deployment; no AWS credentials in code; Gitleaks gate | `deploy/terraform/secrets.tf`, `.github/workflows/ci.yml` |
 | Container compromise | Distroless static non-root image (`65532:65532`), read-only root filesystem, no shell, ECS Exec disabled, task role has zero AWS permissions | `Dockerfile`, `deploy/terraform/ecs.tf`, `deploy/terraform/iam.tf` |
@@ -171,4 +173,5 @@ sequenceDiagram
 - [ADR-005: Clients That Describe Themselves](adr/ADR-005-clients-that-describe-themselves.md) (proposed)
 - [ADR-006: Company Login for Approvers](adr/ADR-006-company-login.md)
 - [ADR-007: Approved Tool Definitions](adr/ADR-007-approved-tool-definitions.md)
+- [ADR-008: Numbered Audit Records](adr/ADR-008-numbered-audit-records.md)
 - [ADR template](adr/000-template.md)

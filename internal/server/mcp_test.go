@@ -941,6 +941,43 @@ func TestMCPUpstreamFailuresAndAuditFailures(t *testing.T) {
 	})
 }
 
+// The MCP server may have done the work already, so the call must be on record.
+func TestMCPFailedCallIsRecorded(t *testing.T) {
+	t.Parallel()
+	answer := func(body string) func(http.ResponseWriter, context.CancelFunc) {
+		return func(w http.ResponseWriter, _ context.CancelFunc) { _, _ = io.WriteString(w, body) }
+	}
+	for name, test := range map[string]struct {
+		upstream func(w http.ResponseWriter, hangUp context.CancelFunc)
+		reasons  string
+	}{
+		"the agent hangs up":  {func(_ http.ResponseWriter, hangUp context.CancelFunc) { hangUp() }, "error read_error invalid_response"},
+		"no answer":           {func(http.ResponseWriter, context.CancelFunc) { panic(http.ErrAbortHandler) }, "error"},
+		"answer is too large": {answer(strings.Repeat("x", 5000)), "response_too_large"},
+		"answer is not JSON":  {answer("done"), "invalid_response"},
+		"HTTP error":          {func(w http.ResponseWriter, _ context.CancelFunc) { w.WriteHeader(http.StatusInternalServerError) }, "http_error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, hangUp := context.WithCancel(context.Background())
+			defer hangUp()
+			env := newMCPTestEnv(t, nil, 4096, func(w http.ResponseWriter, _ []byte) { test.upstream(w, hangUp) })
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(toolCallBody(t, 1, "tickets.read", map[string]any{"tenant": "acme-dev"})))
+			req.Header.Set("Authorization", "Bearer "+env.token(t, nil))
+			env.server.Handler().ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+
+			events := env.eventsByType(t, "mcp.upstream.error")
+			if len(events) != 1 {
+				t.Fatalf("audit records = %v, want one for the failed call", env.decryptedEvents(t))
+			}
+			trace := events[0]["trace"].(map[string]any)
+			if reason, _ := trace["reason"].(string); trace["tool"] != "tickets.read" || !strings.Contains(test.reasons, reason) {
+				t.Errorf("record = %v, want tickets.read with reason %s", trace, test.reasons)
+			}
+		})
+	}
+}
+
 func TestMCPRedactsListFieldsButForwardsOriginal(t *testing.T) {
 	t.Parallel()
 	policyJSON := []byte(`{

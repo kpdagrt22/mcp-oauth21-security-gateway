@@ -9,6 +9,8 @@
 - **Block tools that changed after they were approved.** `mcp-gateway tools` writes the tools of the MCP server into a file for review. With `GATEWAY_TOOLS_PATH`, agents can neither see nor call a tool that differs from it. (#41)
 - **The approval page is easier to use** with a keyboard, a screen reader or a dark screen. Thank you, @AnkitPorwal04! (#33)
 - **Read and export the audit trail** with `mcp-gateway audit`, by time, agent, tool and type. Before, only code could decrypt it.
+- **Find missing audit records:** `mcp-gateway audit -verify` finds records that somebody deleted, changed or moved in the database. The upgrade adds two columns, for which PostgreSQL reads the audit table once. (#42)
+- **A call can no longer go without an audit record.** Before, there was none if the agent closed the connection before the answer, or if the answer was too large or not valid. The MCP server may have done the work anyway.
 - **Every audit record is also a log line** with the decision, but without arguments and results, so that a SIEM can follow along.
 - **A `tools/list` result with a second list under another spelling,** such as `Tools`, is refused. Some clients could have read that list, which the policy did not filter.
 

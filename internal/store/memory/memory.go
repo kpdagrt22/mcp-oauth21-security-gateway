@@ -307,6 +307,46 @@ func (s *Store) ListAuditEvents(ctx context.Context, filter store.AuditFilter, v
 	return nil
 }
 
+// ListAuditChains calls visit for every audit event, chain by chain.
+func (s *Store) ListAuditChains(ctx context.Context, visit func(store.AuditEvent) error) error {
+	s.mu.RLock()
+	events := make([]store.AuditEvent, 0, len(s.auditEvents))
+	for _, event := range s.auditEvents {
+		events = append(events, cloneAuditEvent(event))
+	}
+	s.mu.RUnlock()
+
+	slices.SortFunc(events, func(a, b store.AuditEvent) int {
+		return cmp.Or(cmp.Compare(a.Chain, b.Chain), cmp.Compare(a.Position, b.Position))
+	})
+	for _, event := range events {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := visit(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AuditChainEnds returns the last position in each recently used chain.
+func (s *Store) AuditChainEnds(ctx context.Context, since time.Time) (map[string]int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	ends := map[string]int64{}
+	for _, event := range s.auditEvents {
+		if event.Chain != "" && !event.OccurredAt.Before(since) {
+			ends[event.Chain] = max(ends[event.Chain], event.Position)
+		}
+	}
+	return ends, nil
+}
+
 // Ping verifies the store is reachable.
 func (s *Store) Ping(ctx context.Context) error {
 	return ctx.Err()

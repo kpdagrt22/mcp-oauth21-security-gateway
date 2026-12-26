@@ -116,12 +116,6 @@ func TestRecorderValidationAndStoreFailure(t *testing.T) {
 	if err := recorder.Record(ctx, "event", " ", map[string]any{}); err == nil {
 		t.Fatal("Record(empty agent) error = nil, want error")
 	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := recorder.Record(canceled, "event", "agent", map[string]any{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Record(canceled) error = %v, want context.Canceled", err)
-	}
-
 	recorder.newID = func() (string, error) { return "", errors.New("id failed") }
 	if err := recorder.Record(ctx, "event", "agent", map[string]any{"ok": true}); err == nil || !strings.Contains(err.Error(), "generate event ID") {
 		t.Fatalf("Record(id failure) error = %v, want generate event ID error", err)
@@ -145,6 +139,20 @@ func TestRecorderValidationAndStoreFailure(t *testing.T) {
 	}
 }
 
+func TestRecordIsStoredIfTheAgentHangsUp(t *testing.T) {
+	t.Parallel()
+	recorder, st := newTestRecorder(t)
+	recorder.newID = func() (string, error) { return "event-1", nil }
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := recorder.Record(canceled, "mcp.tool.completed", "agent", map[string]any{}); err != nil {
+		t.Errorf("Record() error = %v", err)
+	}
+	if _, err := st.GetAuditEvent(context.Background(), "event-1"); err != nil {
+		t.Errorf("GetAuditEvent() error = %v", err)
+	}
+}
+
 func mustWrapper(t *testing.T) *envelope.AESGCMKeyWrapper {
 	t.Helper()
 	wrapper, err := envelope.NewAESGCMKeyWrapper("test-key", bytes.Repeat([]byte{0x23}, envelope.DEKSize))
@@ -162,6 +170,14 @@ func (*failingAuditStore) AppendAuditEvent(context.Context, store.AuditEvent) er
 
 func (*failingAuditStore) GetAuditEvent(context.Context, string) (store.AuditEvent, error) {
 	return store.AuditEvent{}, store.ErrNotFound
+}
+
+func (*failingAuditStore) ListAuditChains(context.Context, func(store.AuditEvent) error) error {
+	return errors.New("store down")
+}
+
+func (*failingAuditStore) AuditChainEnds(context.Context, time.Time) (map[string]int64, error) {
+	return nil, nil
 }
 
 func (*failingAuditStore) ListAuditEvents(context.Context, store.AuditFilter, func(store.AuditEvent) error) error {

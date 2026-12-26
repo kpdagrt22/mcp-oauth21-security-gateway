@@ -35,9 +35,12 @@ key() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
 
 step "Check the chart"
 helm lint --strict "${CHART}" "${values[@]}"
-helm template gateway "${CHART}" "${values[@]}" --values deploy/helm/test/all-options.yaml |
+helm template gateway "${CHART}" "${values[@]}" --values deploy/helm/test/all-options.yaml > "${work}/manifests.yaml"
+check_schemas() {
   docker run --rm -i "${KUBECONFORM}" -strict -summary -schema-location default \
-    -schema-location "${SCHEMAS}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+    -schema-location "${SCHEMAS}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" < "${work}/manifests.yaml"
+}
+check_schemas || { sleep 20; check_schemas; } # GitHub sometimes refuses to send the schemas
 
 step "Start a cluster with the gateway, a database and a mock MCP server"
 docker build --quiet --tag mcp-gateway:chart-test .
@@ -72,6 +75,10 @@ if [[ "${denied}" != "billing.refund tickets.read" ]]; then
   echo "error: the audit trail has these denied calls: ${denied}" >&2
   exit 1
 fi
+
+step "Check that no audit record of the two pods is missing"
+kubectl logs --selector app.kubernetes.io/instance=gateway --tail=-1 |
+  kubectl exec -i "deployment/${GATEWAY}" -- /app/gateway audit -verify -log -
 
 step "Check the network policy"
 kubectl run other --labels=app=other --image="${POSTGRES}" --command -- sleep infinity

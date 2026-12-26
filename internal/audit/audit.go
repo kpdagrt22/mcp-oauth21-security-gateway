@@ -26,10 +26,20 @@ type plaintextRecord struct {
 	AgentID    string    `json:"agent_id"`
 	OccurredAt time.Time `json:"occurred_at"`
 	Trace      any       `json:"trace"`
+
+	Chain    string `json:"chain,omitempty"`
+	Position int64  `json:"position,omitempty"`
+	// OtherChains has the last position in each chain at the time when this
+	// gateway wrote its first record.
+	OtherChains map[string]int64 `json:"other_chains,omitempty"`
 }
+
+// recordTimeout limits the time to store a record.
+const recordTimeout = 5 * time.Second
 
 // Recorder encrypts trace payloads before persisting them to an AuditStore.
 type Recorder struct {
+	chains
 	store     store.AuditStore
 	encryptor *envelope.Encryptor
 	telemetry *observability.Telemetry
@@ -67,6 +77,7 @@ func NewRecorder(auditStore store.AuditStore, encryptor *envelope.Encryptor, opt
 		return nil, errors.New("audit: encryptor is required")
 	}
 	recorder := &Recorder{
+		chains:    chains{slots: make(chan struct{}, maxChains)},
 		store:     auditStore,
 		encryptor: encryptor,
 		now:       time.Now,
@@ -81,8 +92,11 @@ func NewRecorder(auditStore store.AuditStore, encryptor *envelope.Encryptor, opt
 }
 
 // Record serializes and encrypts a trace event, then appends it to the store.
-// Callers must redact sensitive fields before calling Record.
+// Callers must redact sensitive fields before calling Record. It does not stop
+// when ctx is canceled: an agent must not avoid a record by hanging up.
 func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceValue any) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	ctx, span := r.telemetry.Start(ctx, "audit.record", trace.SpanKindInternal,
 		attribute.String("audit.event_type", eventType),
 	)
@@ -94,59 +108,67 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceV
 	if strings.TrimSpace(agentID) == "" {
 		return recordAuditError(span, errors.New("audit: agent ID is required"))
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 
-	eventID, err := r.newID()
-	if err != nil {
-		return recordAuditError(span, fmt.Errorf("audit: generate event ID: %w", err))
-	}
-	occurredAt := r.now().UTC()
-	payload, err := json.Marshal(plaintextRecord{
-		EventID:    eventID,
-		EventType:  eventType,
-		AgentID:    agentID,
-		OccurredAt: occurredAt,
-		Trace:      traceValue,
+	event, err := r.appendToChain(ctx, func(chain string, position int64, otherChains map[string]int64) (store.AuditEvent, error) {
+		return r.write(ctx, plaintextRecord{
+			EventType: eventType, AgentID: agentID, Trace: traceValue,
+			Chain: chain, Position: position, OtherChains: otherChains,
+		})
 	})
 	if err != nil {
-		return recordAuditError(span, fmt.Errorf("audit: marshal trace: %w", err))
+		return recordAuditError(span, err)
+	}
+	span.SetAttributes(attribute.String("audit.outcome", "success"))
+	r.logRecord(ctx, event, traceValue)
+	return nil
+}
+
+// write completes, encrypts and stores a record.
+func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.AuditEvent, error) {
+	eventID, err := r.newID()
+	if err != nil {
+		return store.AuditEvent{}, fmt.Errorf("audit: generate event ID: %w", err)
+	}
+	record.EventID = eventID
+	record.OccurredAt = r.now().UTC()
+	payload, err := json.Marshal(record)
+	if err != nil {
+		return store.AuditEvent{}, fmt.Errorf("audit: marshal trace: %w", err)
 	}
 
 	encryptCtx, encryptSpan := r.telemetry.Start(ctx, "audit.encrypt", trace.SpanKindInternal)
-	encrypted, err := r.encryptor.Encrypt(encryptCtx, payload, eventID, agentID)
+	encrypted, err := r.encryptor.Encrypt(encryptCtx, payload, eventID, record.AgentID)
 	if err != nil {
 		encryptSpan.SetStatus(codes.Error, "encrypt error")
 		encryptSpan.End()
 		r.telemetry.AuditOperation("encrypt", "error")
-		return recordAuditError(span, fmt.Errorf("audit: encrypt trace: %w", err))
+		return store.AuditEvent{}, fmt.Errorf("audit: encrypt trace: %w", err)
 	}
 	encryptSpan.End()
 	r.telemetry.AuditOperation("encrypt", "success")
 
 	event := store.AuditEvent{
 		EventID:    eventID,
-		AgentID:    agentID,
-		EventType:  eventType,
-		OccurredAt: occurredAt,
+		AgentID:    record.AgentID,
+		EventType:  record.EventType,
+		OccurredAt: record.OccurredAt,
 		KeyID:      encrypted.KeyID,
 		WrappedDEK: encrypted.WrappedDEK,
 		Nonce:      encrypted.Nonce,
 		Ciphertext: encrypted.Ciphertext,
+		Chain:      record.Chain,
+		Position:   record.Position,
 	}
 	persistCtx, persistSpan := r.telemetry.Start(ctx, "audit.persist", trace.SpanKindInternal)
 	if err := r.store.AppendAuditEvent(persistCtx, event); err != nil {
 		persistSpan.SetStatus(codes.Error, "persist error")
 		persistSpan.End()
 		r.telemetry.AuditOperation("persist", "error")
-		return recordAuditError(span, fmt.Errorf("audit: append event: %w", err))
+		return store.AuditEvent{}, fmt.Errorf("audit: append event: %w", err)
 	}
 	persistSpan.End()
 	r.telemetry.AuditOperation("persist", "success")
-	span.SetAttributes(attribute.String("audit.outcome", "success"))
-	r.logRecord(ctx, event, traceValue)
-	return nil
+	return event, nil
 }
 
 // loggedFields are the parts of a trace that go into the log line. Tool names
@@ -163,6 +185,8 @@ func (r *Recorder) logRecord(ctx context.Context, event store.AuditEvent, traceV
 		slog.String("event_id", event.EventID),
 		slog.String("event_type", event.EventType),
 		slog.String("agent_id", event.AgentID),
+		slog.String("chain", event.Chain),
+		slog.Int64("position", event.Position),
 	}
 	fields, _ := traceValue.(map[string]any)
 	for _, name := range loggedFields {

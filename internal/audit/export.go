@@ -13,30 +13,19 @@ import (
 
 // ErrAltered marks a record whose readable columns differ from its encrypted
 // content. The content is authenticated, so the columns were changed.
-var ErrAltered = errors.New("audit: the stored type or time differs from the encrypted record")
+var ErrAltered = errors.New("audit: the stored type, time or position differs from the encrypted record")
 
 // Export writes the matching records to w as JSON, one per line, oldest first.
 // A non-empty tool keeps only the calls of that tool. Records that cannot be
 // decrypted or were altered go to report, and the export continues.
 func (r *Recorder) Export(ctx context.Context, w io.Writer, filter store.AuditFilter, tool string, report func(eventID string, err error)) error {
 	return r.store.ListAuditEvents(ctx, filter, func(event store.AuditEvent) error {
-		plaintext, err := r.Decrypt(ctx, event)
+		plaintext, record, err := r.open(ctx, event)
 		if err != nil {
 			report(event.EventID, err)
+		}
+		if plaintext == nil {
 			return nil
-		}
-		var record struct {
-			EventType  string          `json:"event_type"`
-			OccurredAt time.Time       `json:"occurred_at"`
-			Trace      json.RawMessage `json:"trace"`
-		}
-		if err := json.Unmarshal(plaintext, &record); err != nil {
-			report(event.EventID, fmt.Errorf("audit: decode record: %w", err))
-			return nil
-		}
-		// PostgreSQL keeps microseconds, the record has nanoseconds.
-		if record.EventType != event.EventType || record.OccurredAt.Sub(event.OccurredAt).Abs() >= time.Millisecond {
-			report(event.EventID, ErrAltered)
 		}
 		if tool != "" && toolOf(record.Trace) != tool {
 			return nil
@@ -46,6 +35,35 @@ func (r *Recorder) Export(ctx context.Context, w io.Writer, filter store.AuditFi
 		}
 		return nil
 	})
+}
+
+// storedRecord is the content of a record.
+type storedRecord struct {
+	EventType   string           `json:"event_type"`
+	OccurredAt  time.Time        `json:"occurred_at"`
+	Trace       json.RawMessage  `json:"trace"`
+	Chain       string           `json:"chain"`
+	Position    int64            `json:"position"`
+	OtherChains map[string]int64 `json:"other_chains"`
+}
+
+// open decrypts a record and compares it with its readable columns. With
+// ErrAltered, the content is still valid. After other errors, there is none.
+func (r *Recorder) open(ctx context.Context, event store.AuditEvent) ([]byte, storedRecord, error) {
+	var record storedRecord
+	plaintext, err := r.Decrypt(ctx, event)
+	if err != nil {
+		return nil, record, err
+	}
+	if err := json.Unmarshal(plaintext, &record); err != nil {
+		return nil, record, fmt.Errorf("audit: decode record: %w", err)
+	}
+	// PostgreSQL keeps microseconds, the record has nanoseconds.
+	if record.EventType != event.EventType || record.OccurredAt.Sub(event.OccurredAt).Abs() >= time.Millisecond ||
+		record.Chain != event.Chain || record.Position != event.Position {
+		return plaintext, record, ErrAltered
+	}
+	return plaintext, record, nil
 }
 
 func toolOf(trace json.RawMessage) string {

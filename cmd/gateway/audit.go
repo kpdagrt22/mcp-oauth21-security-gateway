@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -20,7 +21,8 @@ import (
 
 const auditUsage = `Usage: mcp-gateway audit [options]
 
-Prints the audit trail as JSON, one record per line, oldest first. It needs
+Prints the audit trail as JSON, one record per line, oldest first. With
+-verify, it checks instead that no record is missing or changed. It needs
 GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK, and GATEWAY_TRACE_KEY_ID if the
 gateway uses it.
 
@@ -43,6 +45,8 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	flags.StringVar(&filter.AgentID, "agent", "", "only records of this `agent`")
 	flags.StringVar(&filter.EventType, "type", "", "only records of this `type`, for example mcp.tool.denied")
 	tool := flags.String("tool", "", "only calls of this `tool`")
+	verify := flags.Bool("verify", false, "check that no record is missing or changed")
+	logPath := flags.String("log", "", "with -verify: also check that the records in this gateway log `file` exist, - for standard input")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -51,6 +55,20 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if *verify && (filter != (store.AuditFilter{}) || *tool != "") {
+		return errors.New("-verify checks all records, so it cannot be combined with a filter")
+	}
+	if *logPath != "" && !*verify {
+		return errors.New("-log needs -verify")
+	}
+	var logged map[string]int64
+	if *logPath != "" {
+		// First the log and then the database, which has at least the same records.
+		var err error
+		if logged, err = readAuditLog(*logPath); err != nil {
+			return err
+		}
 	}
 
 	cfg, err := config.Load()
@@ -81,6 +99,9 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	if *verify {
+		return verifyAudit(ctx, recorder, logged, stdout, stderr)
+	}
 	out := bufio.NewWriter(stdout)
 	problems := 0
 	err = recorder.Export(ctx, out, filter, *tool, func(eventID string, err error) {
@@ -94,6 +115,53 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%d records have problems, see above", problems)
 	}
 	return nil
+}
+
+// maxShownProblems keeps the output readable, for example with the wrong key.
+const maxShownProblems = 20
+
+func verifyAudit(ctx context.Context, recorder *audit.Recorder, logged map[string]int64, stdout, stderr io.Writer) error {
+	problems := 0
+	summary, err := recorder.Verify(ctx, logged, func(problem string) {
+		if problems++; problems <= maxShownProblems {
+			_, _ = fmt.Fprintln(stderr, problem)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "Checked %d records in %d chains.\n", summary.Records, summary.Chains)
+	if summary.Unprotected > 0 {
+		_, _ = fmt.Fprintf(stdout, "Not protected: %d records from before version 0.3.0. If one of them is missing, this check cannot see it.\n", summary.Unprotected)
+	}
+	if logged == nil {
+		_, _ = fmt.Fprintln(stdout, "Without -log, this check cannot see if the newest records are missing.")
+	}
+	if problems > 0 {
+		return fmt.Errorf("problems found: %d", problems)
+	}
+	_, _ = fmt.Fprintln(stdout, "No record is missing or changed.")
+	return nil
+}
+
+func readAuditLog(path string) (map[string]int64, error) {
+	log := io.Reader(os.Stdin)
+	if path != "-" {
+		file, err := os.Open(path) //nolint:gosec // The operator chooses the path.
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		log = file
+	}
+	logged, err := audit.ReadLog(log)
+	if err != nil {
+		return nil, err
+	}
+	if len(logged) == 0 {
+		return nil, fmt.Errorf("%s has no audit lines of the gateway", path)
+	}
+	return logged, nil
 }
 
 // timeFlag accepts a point in time, or a duration that counts back from now.
