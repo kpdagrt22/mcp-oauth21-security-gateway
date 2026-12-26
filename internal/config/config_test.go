@@ -44,6 +44,10 @@ func TestLoadDefaults(t *testing.T) {
 	if got != want {
 		t.Fatalf("load() = %+v, want %+v", got, want)
 	}
+	// The docs promise it.
+	if got.AccessTokenTTL != 15*time.Minute {
+		t.Errorf("access tokens are valid for %s, want 15 minutes", got.AccessTokenTTL)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {

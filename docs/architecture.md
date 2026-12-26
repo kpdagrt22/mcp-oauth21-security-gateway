@@ -67,6 +67,8 @@ flowchart LR
 
 ## Threat Model & Security Guarantees
 
+For a view by risk, with the gaps, see [The gateway and the OWASP MCP Top 10](owasp-mcp-top-10.md).
+
 | Threat | Control | Evidence |
 | --- | --- | --- |
 | Token requested by someone who only knows a `client_id` | A listed approver must sign in and approve the agent; same answer for every failed sign-in; attempts limited per username; approval audited before the code is issued | `internal/oauth/approvers.go`, `internal/oauth/consent_test.go` |
