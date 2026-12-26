@@ -59,6 +59,8 @@ type Server struct {
 	shutdownTimeout time.Duration
 	deps            Dependencies
 
+	trialMode bool // calls that the policy forbids go through and are recorded
+
 	toolCheck        *toolCheck
 	toolCheckTimeout time.Duration
 }
@@ -73,9 +75,15 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		logger:          logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
 		deps:            deps,
+		trialMode:       cfg.TrialMode,
 		toolCheck:       newToolCheck(),
 		// The part of the time for an answer that the call itself cannot use.
 		toolCheckTimeout: cfg.HTTP.WriteTimeout - cfg.UpstreamTimeout,
+	}
+
+	deps.Telemetry.TrialMode(cfg.TrialMode)
+	if cfg.TrialMode {
+		logger.Warn("TRIAL MODE: the policy does not protect anything yet; calls that it forbids go through and are recorded as mcp.tool.would_deny")
 	}
 
 	mux := http.NewServeMux()

@@ -1,3 +1,8 @@
+{{ if eq (toString .Values.env.GATEWAY_TRIAL_MODE) "true" -}}
+WARNING: this gateway is in trial mode. It does not protect the MCP server:
+calls that the policy forbids go through and are only recorded.
+
+{{ end -}}
 The gateway has to be reachable at {{ .Values.issuer }}, because clients
 get this address from it.
 

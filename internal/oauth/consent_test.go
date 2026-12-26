@@ -71,6 +71,28 @@ func TestAuthorizeGetShowsConsentWithoutIssuingCode(t *testing.T) {
 	}
 }
 
+// In trial mode, an agent can do more than the permissions on the page say.
+func TestApprovalPagesWarnAboutTrialMode(t *testing.T) {
+	t.Parallel()
+	const warning = "This agent can use every tool of the server."
+	for _, trialMode := range []bool{false, true} {
+		env := newTestEnv(t)
+		env.svc.cfg.TrialMode = trialMode
+		rec := httptest.NewRecorder()
+		newTestMux(t, env).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authorizeQuery(validAuthorizeRequest()).Encode(), nil))
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), warning) != trialMode {
+			t.Errorf("trial mode %t: page = %d %s", trialMode, rec.Code, rec.Body)
+		}
+
+		company := newCompanyEnv(t)
+		company.svc.cfg.TrialMode = trialMode
+		page := company.do(company.start(t))
+		if page.Code != http.StatusOK || strings.Contains(page.Body.String(), warning) != trialMode {
+			t.Errorf("trial mode %t: page after the company login = %d %s", trialMode, page.Code, page.Body)
+		}
+	}
+}
+
 func TestAuthorizePostRejectsMissingOrWrongSignIn(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -28,6 +28,7 @@ const (
 	envDatabaseURL          = "GATEWAY_DATABASE_URL"
 	envPolicyPath           = "GATEWAY_POLICY_PATH"
 	envToolsPath            = "GATEWAY_TOOLS_PATH"
+	envTrialMode            = "GATEWAY_TRIAL_MODE"
 	envOAuthIssuer          = "GATEWAY_OAUTH_ISSUER"
 	envAudience             = "GATEWAY_AUDIENCE"
 	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
@@ -78,9 +79,11 @@ type Config struct {
 	OTELEndpoint    string
 	OTELServiceName string
 
-	DatabaseURL     string
-	PolicyPath      string
-	ToolsPath       string
+	DatabaseURL string
+	PolicyPath  string
+	ToolsPath   string
+	// TrialMode lets calls through that the policy forbids, and records them.
+	TrialMode       bool
 	OAuthIssuer     string
 	Audience        string
 	JWTPrivateKey   string
@@ -188,6 +191,7 @@ func load(lookup lookupFunc) (Config, error) {
 	cfg.AuthCodeTTL = durationFromLookup(lookup, envAuthCodeTTL, cfg.AuthCodeTTL, &errs)
 	cfg.AccessTokenTTL = durationFromLookup(lookup, envAccessTokenTTL, cfg.AccessTokenTTL, &errs)
 	cfg.RefreshTokenTTL = durationFromLookup(lookup, envRefreshTokenTTL, cfg.RefreshTokenTTL, &errs)
+	cfg.TrialMode = boolFromLookup(lookup, envTrialMode, &errs)
 	cfg.MaxRequestBytes = int64FromLookup(lookup, envMaxRequestBytes, cfg.MaxRequestBytes, &errs)
 
 	if err := cfg.Validate(); err != nil {
@@ -215,6 +219,20 @@ func durationFromLookup(lookup lookupFunc, name string, fallback time.Duration, 
 		return fallback
 	}
 	return parsed
+}
+
+// boolFromLookup accepts only true and false, so that a typing mistake cannot
+// switch off protection.
+func boolFromLookup(lookup lookupFunc, name string, errs *[]error) bool {
+	raw, ok := lookup(name)
+	if !ok {
+		return false
+	}
+	value := strings.TrimSpace(raw)
+	if value != "true" && value != "false" {
+		*errs = append(*errs, fmt.Errorf("%s must be true or false", name))
+	}
+	return value == "true"
 }
 
 func int64FromLookup(lookup lookupFunc, name string, fallback int64, errs *[]error) int64 {

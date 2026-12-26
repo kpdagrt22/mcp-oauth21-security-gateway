@@ -61,6 +61,7 @@ func TestLoadOverrides(t *testing.T) {
 	env[envHTTPIdleTimeout] = "90s"
 	env[envPolicyPath] = " configs/test-policy.json "
 	env[envToolsPath] = " configs/test-tools.json "
+	env[envTrialMode] = " true "
 	env[envTraceKeyID] = "kms-key-1"
 	env[envUpstreamTimeout] = "7s"
 	env[envMaxRequestBytes] = "2048"
@@ -91,6 +92,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if got.DatabaseURL != env[envDatabaseURL] || got.PolicyPath != "configs/test-policy.json" || got.ToolsPath != "configs/test-tools.json" {
 		t.Errorf("store/policy config = %+v", got)
+	}
+	if !got.TrialMode {
+		t.Error("TrialMode = false, want true")
 	}
 	if got.OAuthIssuer != env[envOAuthIssuer] || got.Audience != env[envAudience] {
 		t.Errorf("issuer/audience = %q/%q", got.OAuthIssuer, got.Audience)
@@ -133,6 +137,8 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "upstream not http", env: map[string]string{envUpstreamMCPURL: "file:///tmp/mcp"}, wantErr: envUpstreamMCPURL},
 		{name: "upstream timeout malformed", env: map[string]string{envUpstreamTimeout: "soon"}, wantErr: envUpstreamTimeout},
 		{name: "upstream timeout zero", env: map[string]string{envUpstreamTimeout: "0s"}, wantErr: envUpstreamTimeout},
+		{name: "trial mode misspelled", env: map[string]string{envTrialMode: "yes"}, wantErr: envTrialMode},
+		{name: "trial mode empty", env: map[string]string{envTrialMode: ""}, wantErr: envTrialMode},
 		{name: "max request bytes malformed", env: map[string]string{envMaxRequestBytes: "many"}, wantErr: envMaxRequestBytes},
 		{name: "max request bytes zero", env: map[string]string{envMaxRequestBytes: "0"}, wantErr: envMaxRequestBytes},
 		{name: "auth code TTL too short", env: map[string]string{envAuthCodeTTL: "500ms"}, wantErr: envAuthCodeTTL},

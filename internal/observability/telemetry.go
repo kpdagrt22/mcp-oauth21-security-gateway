@@ -86,6 +86,14 @@ func (t *Telemetry) ToolsNotApproved(change string, count int) {
 	t.Metrics.ToolsNotApproved(change, count)
 }
 
+// TrialMode sets the gauge that shows whether forbidden calls go through.
+func (t *Telemetry) TrialMode(on bool) {
+	if t == nil {
+		return
+	}
+	t.Metrics.TrialMode(on)
+}
+
 // ExtractTraceContext extracts W3C trace context from HTTP headers.
 func ExtractTraceContext(ctx context.Context, headers http.Header) context.Context {
 	return w3cPropagator.Extract(ctx, propagationHeaderCarrier(headers))

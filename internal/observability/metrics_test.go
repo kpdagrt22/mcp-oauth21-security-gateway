@@ -46,7 +46,7 @@ func TestMetricsBoundedLabelsAndSeries(t *testing.T) {
 	metrics.OAuthEvent("raw-token-event")
 	metrics.OAuthRejected("invalid_grant")
 	metrics.OAuthRejected("bob@example.com")
-	for _, decision := range []string{"allow", "deny", "method_denied", "rate_limited", "invalid_request", "upstream_error"} {
+	for _, decision := range []string{"allow", "deny", "method_denied", "rate_limited", "would_deny", "invalid_request", "upstream_error"} {
 		metrics.MCPDecision(decision)
 	}
 	metrics.MCPDecision("agent-123")
@@ -76,6 +76,7 @@ func TestMetricsBoundedLabelsAndSeries(t *testing.T) {
 		`gateway_mcp_decisions_total{decision="deny"} 1`,
 		`gateway_mcp_decisions_total{decision="method_denied"} 1`,
 		`gateway_mcp_decisions_total{decision="rate_limited"} 1`,
+		`gateway_mcp_decisions_total{decision="would_deny"} 1`,
 		`gateway_mcp_decisions_total{decision="invalid_request"} 1`,
 		`gateway_mcp_decisions_total{decision="upstream_error"} 1`,
 		`gateway_mcp_decisions_total{decision="other"} 1`,

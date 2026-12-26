@@ -32,4 +32,5 @@ button { background: var(--page); color: var(--text); border: 2px solid var(--bo
 button[value="approve"] { background: var(--approve); color: var(--approve-text); border-color: var(--approve); font-weight: 700; }
 input:focus-visible, button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 input[aria-invalid="true"] { border-color: var(--error); }
-.error { color: var(--error); border-left: 4px solid currentColor; padding-left: .75rem; }
+.error, .notice { border-left: 4px solid currentColor; padding-left: .75rem; }
+.error { color: var(--error); }
