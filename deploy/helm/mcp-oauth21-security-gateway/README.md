@@ -38,7 +38,7 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 ## Good to know
 
 - **Settings:** [`values.yaml`](values.yaml) explains each one. Everything else from the [reference](../../../docs/reference.md#configuration) goes into `env`, for example `--set env.GATEWAY_UPSTREAM_TIMEOUT=12s`.
-- **Several pods work,** because sessions are in the database. Rate limits are not: two pods allow twice as many calls.
+- **Several pods work,** because sessions and [rate limits](../../../docs/reference.md#rate-limits) are in the database.
 - **A new policy** restarts the pods with `helm upgrade`. If the policy is invalid, the new pods do not start and the old ones keep running.
 - **Try the policy first:** with `--set env.GATEWAY_TRIAL_MODE=true`, nothing is blocked, and the audit trail shows what would be. See [Trial mode](../../../docs/reference.md#trial-mode).
 - **Block tools that change:** add `--set-file approvedTools=tools.json`. [Approved tools](../../../docs/reference.md#approved-tools) explains how to create the file. To compare it with the MCP server later, run `/app/gateway tools` in a pod.

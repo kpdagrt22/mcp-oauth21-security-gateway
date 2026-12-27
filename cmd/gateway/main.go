@@ -241,12 +241,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	upstreamClient := server.NewUpstreamHTTPClient(cfg.UpstreamTimeout)
+	// Only PostgreSQL has one. The store in memory is for a single gateway.
+	sharedCounter, _ := persistence.(guardrails.SharedCounter)
 	deps := server.Dependencies{
 		OAuth:          oauthHandler,
 		Policy:         policyEngine,
 		Auth:           authenticator,
 		Decoder:        decoder,
-		Limiter:        guardrails.NewLimiter(),
+		Limiter:        guardrails.NewLimiter(sharedCounter, logger),
 		Redactor:       redactor,
 		Audit:          auditRecorder,
 		Store:          persistence,

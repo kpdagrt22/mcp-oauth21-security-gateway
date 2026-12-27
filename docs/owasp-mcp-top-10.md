@@ -115,7 +115,7 @@ Here, a text that the agent reads turns it against its user. This is prompt inje
 | --- | --- |
 | A misled agent gets the same refusals as any other | [`TestMCPToolsCallPolicyDenied`](../internal/server/mcp_test.go) |
 | Resources and prompts are refused, so only tools can bring in foreign text | [`TestMCPServesOnlyTools`](../internal/server/mcp_test.go) |
-| Rate limits slow down an agent that suddenly makes many calls | [`TestMCPToolRateLimit`](../internal/server/mcp_test.go) |
+| Rate limits slow down an agent that suddenly makes many calls | [`TestMCPToolRateLimit`](../internal/server/mcp_test.go), [`TestGatewaysShareRateLimits`](../cmd/gateway/ratelimit_test.go) |
 
 **Not covered:**
 

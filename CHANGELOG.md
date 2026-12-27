@@ -9,6 +9,7 @@
 - **Replace the keys while agents work.** `GATEWAY_JWT_OTHER_KEYS` and `GATEWAY_TRACE_OTHER_KEYS` have the keys that the gateway still accepts, or already does. No session ends, and old audit records stay readable. [Step by step](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#replace-the-keys). (#49)
 - **The audit key can stay in AWS KMS.** Set `GATEWAY_TRACE_KMS_KEY`. The gateway then only needs the permission to write records, and only the people with `kms:Decrypt` can read them. [Permissions and details](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#the-audit-key-in-aws-kms). (#49)
 - **Hide fields of a result from agents.** With `hideInResult`, the policy names the fields that agents do not get, for example a card number. They are not in the audit trail either. If the result is not JSON, the agent gets an error instead, and trial mode shows you before which tools that affects. [How it works](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#hide-fields-in-results). (#50)
+- **Rate limits count the calls of all gateways together,** if they use the same database. Until now, two pods allowed twice as many calls. A restart does not reset the count any more. If the database is slow, each gateway counts for itself for a moment, as before. [Details and cost](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#rate-limits). (#51)
 
 ## 0.4.1
 

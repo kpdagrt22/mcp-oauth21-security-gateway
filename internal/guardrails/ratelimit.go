@@ -1,75 +1,116 @@
 package guardrails
 
 import (
-	"math"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"sync"
 	"time"
-
-	"golang.org/x/time/rate"
 )
 
-// Limiter maintains independent token buckets keyed by agent/tool scope.
+const (
+	// A call does not wait longer for the shared count.
+	sharedCountTimeout = 250 * time.Millisecond
+	// After a failure, the calls in this time do not even ask for it.
+	sharedCountPause = 5 * time.Second
+)
+
+// Limiter limits the calls of each key. A key has a bucket: each call pours the same
+// amount in, and the bucket drains all the time. So an agent can make all its calls at
+// once, and then one more whenever there is room again.
 type Limiter struct {
-	mu      sync.Mutex
-	entries map[string]*rate.Limiter
-	now     func() time.Time
+	shared SharedCounter
+	logger *slog.Logger
+
+	mu         sync.Mutex
+	emptyAt    map[string]time.Time // when the bucket of a key would be empty
+	pauseUntil time.Time            // nobody asks for the shared count before
 }
 
-// NewLimiter creates a token-bucket limiter using the system clock.
-func NewLimiter() *Limiter {
-	return NewLimiterWithClock(time.Now)
+// SharedCounter has the buckets of all gateways together.
+type SharedCounter interface {
+	// CountCall adds a call that takes perCall to drain, if the bucket then drains
+	// within window. Level is how long the bucket now takes to drain, in both cases.
+	CountCall(ctx context.Context, bucket string, perCall, window time.Duration) (allowed bool, level time.Duration, err error)
 }
 
-// NewLimiterWithClock creates a limiter with an injectable clock for tests.
-func NewLimiterWithClock(now func() time.Time) *Limiter {
-	if now == nil {
-		now = time.Now
-	}
-	return &Limiter{
-		entries: make(map[string]*rate.Limiter),
-		now:     now,
-	}
+// NewLimiter creates a limiter. Without a shared counter, it counts only the calls of
+// this gateway.
+func NewLimiter(shared SharedCounter, logger *slog.Logger) *Limiter {
+	return &Limiter{shared: shared, logger: logger, emptyAt: make(map[string]time.Time)}
 }
 
-// Allow consumes one token for key. Each key has a bucket refilled at
-// requests/windowSeconds with a burst equal to requests. When denied,
-// retryAfter is rounded up to a whole second with a minimum of one second.
-func (l *Limiter) Allow(key string, requests, windowSeconds int) (allowed bool, retryAfter time.Duration) {
+// Allow counts a call if the limit allows it. Otherwise, it returns how long to wait, in
+// whole seconds.
+func (l *Limiter) Allow(ctx context.Context, key string, requests, windowSeconds int) (allowed bool, retryAfter time.Duration) {
 	if key == "" || requests <= 0 || windowSeconds <= 0 {
 		return false, time.Second
 	}
+	// Another limit is another bucket. Otherwise, a full bucket would still count after
+	// somebody has raised the limit.
+	bucket := fmt.Sprintf("%s %d/%ds", key, requests, windowSeconds)
+	window := time.Duration(windowSeconds) * time.Second
+	perCall := (window / time.Duration(requests)).Truncate(time.Microsecond) // as exact as PostgreSQL
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	limiter, ok := l.entries[key]
-	if !ok {
-		limit := rate.Limit(float64(requests) / float64(windowSeconds))
-		limiter = rate.NewLimiter(limit, requests)
-		l.entries[key] = limiter
+	allowed, level := l.count(ctx, bucket, perCall, window)
+	if allowed {
+		return true, 0
 	}
-
-	now := l.now()
-	reservation := limiter.ReserveN(now, 1)
-	if !reservation.OK() {
-		return false, time.Duration(windowSeconds) * time.Second
-	}
-	delay := reservation.DelayFrom(now)
-	if delay > 0 {
-		reservation.CancelAt(now)
-		seconds := int(math.Ceil(delay.Seconds()))
-		if seconds < 1 {
-			seconds = 1
-		}
-		return false, time.Duration(seconds) * time.Second
-	}
-	return true, 0
+	wait := level + perCall - window
+	return false, max(time.Second, (wait + time.Second - 1).Truncate(time.Second))
 }
 
-// RateLimitKey builds a bucket key for the configured policy scope.
-func RateLimitKey(scope, agentID, toolName string) string {
-	if scope == "tool" {
-		return "tool\x00" + toolName
+func (l *Limiter) count(ctx context.Context, bucket string, perCall, window time.Duration) (allowed bool, level time.Duration) {
+	now := time.Now()
+	l.mu.Lock()
+	level = l.level(bucket, now)
+	if level+perCall > window {
+		// This gateway already knows that the bucket is full.
+		l.mu.Unlock()
+		return false, level
 	}
-	return "agent\x00" + agentID + "\x00" + toolName
+	if l.shared == nil || now.Before(l.pauseUntil) {
+		defer l.mu.Unlock()
+		l.emptyAt[bucket] = now.Add(level + perCall)
+		return true, level + perCall
+	}
+	l.mu.Unlock()
+
+	// Not the end of the request: an agent could close the connection to get the pause.
+	countCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedCountTimeout)
+	defer cancel()
+	allowed, level, err := l.shared.CountCall(countCtx, bucket, perCall, window)
+	if err != nil {
+		l.pause(ctx, err)
+		return l.count(ctx, bucket, perCall, window)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.level(bucket, now); level > known {
+		l.emptyAt[bucket] = now.Add(level)
+	}
+	return allowed, level
+}
+
+// level needs the lock.
+func (l *Limiter) level(bucket string, now time.Time) time.Duration {
+	return max(0, l.emptyAt[bucket].Sub(now))
+}
+
+func (l *Limiter) pause(ctx context.Context, cause error) {
+	l.mu.Lock()
+	l.pauseUntil = time.Now().Add(sharedCountPause)
+	l.mu.Unlock()
+	l.logger.WarnContext(ctx, "the database does not count the calls for the rate limits, so each gateway counts only its own for now", "error", cause)
+}
+
+// RateLimitKey names the bucket for the scope in the policy.
+func RateLimitKey(scope, agentID, toolName string) string {
+	names := []string{"agent", agentID, toolName}
+	if scope == "tool" {
+		names = []string{"tool", toolName}
+	}
+	key, _ := json.Marshal(names) // strings always work
+	return string(key)
 }

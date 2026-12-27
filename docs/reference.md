@@ -344,6 +344,21 @@ such as `"1000"`, and numbers outside the exact conversion range
 still permit the call. An amount equal to the limit also does not match
 `lessThan`.
 
+### Rate limits
+
+```json
+"rateLimit": { "requests": 30, "windowSeconds": 60, "scope": "agent" }
+```
+
+An agent can make 30 calls of this tool at once. After that, there is room for one more every 2 seconds (60 / 30). With `"scope": "tool"`, all agents share the 30 calls. Above the limit, the answer is `429`, and `Retry-After` says how long to wait.
+
+- **All gateways with the same database count together,** also after a restart. If you change a limit, the count starts again.
+- **If the database does not answer within 250 ms,** the call does not wait any longer. For 5 seconds, each gateway then counts only its own calls, so agents can make more calls than the limit. The log says `the database does not count the calls for the rate limits`.
+- **After a crash of the database,** the count starts again too. PostgreSQL does not keep this table, so that counting is fast.
+- **It costs one query per call,** and only for tools with a limit. In our test, that took 0.34 ms with the database on the same computer. Add the time to reach yours. One limit can count about 5,800 calls per second. To measure it yourself: `go test ./internal/store/postgres -run XXX -bench CountCall`, with `GATEWAY_TEST_DATABASE_URL` set to an empty database.
+
+Without PostgreSQL, a gateway counts in its memory.
+
 ### Clients
 
 `GATEWAY_CLIENTS` lists the clients that may connect, and which agent each one is:

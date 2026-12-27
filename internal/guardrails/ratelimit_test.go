@@ -1,115 +1,186 @@
 package guardrails
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestLimiterBurstAndRefill(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	limiter := NewLimiterWithClock(func() time.Time { return now })
-
-	key := RateLimitKey("agent", "support-triage", "tickets.read")
-	for i := 0; i < 2; i++ {
-		allowed, retryAfter := limiter.Allow(key, 2, 1)
-		if !allowed || retryAfter != 0 {
-			t.Fatalf("Allow() call %d = %v, %s, want allowed", i+1, allowed, retryAfter)
+// calls counts how many of the calls go through.
+func calls(l *Limiter, key string, count, requests, windowSeconds int) (allowed int, retryAfter time.Duration) {
+	for range count {
+		ok, wait := l.Allow(context.Background(), key, requests, windowSeconds)
+		if ok {
+			allowed++
+		} else {
+			retryAfter = wait
 		}
 	}
-	allowed, retryAfter := limiter.Allow(key, 2, 1)
-	if allowed {
-		t.Fatal("Allow() third call = true, want rate limited")
-	}
-	if retryAfter < time.Second || retryAfter > 2*time.Second {
-		t.Fatalf("RetryAfter = %s, want between 1s and 2s", retryAfter)
-	}
-
-	now = now.Add(time.Second)
-	allowed, retryAfter = limiter.Allow(key, 2, 1)
-	if !allowed || retryAfter != 0 {
-		t.Fatalf("Allow() after refill = %v, %s, want allowed", allowed, retryAfter)
-	}
+	return allowed, retryAfter
 }
 
-func TestLimiterIsolationAndScopes(t *testing.T) {
+func TestLimiterBurstAndRefill(t *testing.T) {
 	t.Parallel()
-
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	limiter := NewLimiterWithClock(func() time.Time { return now })
-
-	agentA := RateLimitKey("agent", "agent-a", "tickets.read")
-	agentB := RateLimitKey("agent", "agent-b", "tickets.read")
-	if agentA == agentB {
-		t.Fatal("per-agent keys must differ")
-	}
-	if allowed, _ := limiter.Allow(agentA, 1, 60); !allowed {
-		t.Fatal("agent-a first call denied")
-	}
-	if allowed, _ := limiter.Allow(agentA, 1, 60); allowed {
-		t.Fatal("agent-a second call allowed")
-	}
-	if allowed, _ := limiter.Allow(agentB, 1, 60); !allowed {
-		t.Fatal("agent-b should have an independent bucket")
-	}
-
-	toolA := RateLimitKey("tool", "agent-a", "billing.refund")
-	toolB := RateLimitKey("tool", "agent-b", "billing.refund")
-	if toolA != toolB {
-		t.Fatalf("tool-scoped keys differ: %q != %q", toolA, toolB)
-	}
-	if allowed, _ := limiter.Allow(toolA, 1, 60); !allowed {
-		t.Fatal("tool first call denied")
-	}
-	if allowed, _ := limiter.Allow(toolB, 1, 60); allowed {
-		t.Fatal("tool-scoped bucket should be shared across agents")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		limiter := NewLimiter(nil, slog.New(slog.DiscardHandler))
+		if allowed, wait := calls(limiter, "key", 5, 3, 60); allowed != 3 || wait != 20*time.Second {
+			t.Fatalf("%d calls at once, then wait %s, want 3 and 20s", allowed, wait)
+		}
+		time.Sleep(19 * time.Second)
+		if allowed, wait := calls(limiter, "key", 1, 3, 60); allowed != 0 || wait != time.Second {
+			t.Fatalf("%d calls after 19s, then wait %s, want none and 1s", allowed, wait)
+		}
+		time.Sleep(time.Second)
+		if allowed, _ := calls(limiter, "key", 5, 3, 60); allowed != 1 {
+			t.Fatalf("%d calls after 20s, want 1", allowed)
+		}
+		time.Sleep(time.Hour)
+		if allowed, _ := calls(limiter, "key", 5, 3, 60); allowed != 3 {
+			t.Fatalf("%d calls after an hour, want 3", allowed)
+		}
+	})
 }
 
-func TestLimiterInvalidInputsAndDefaults(t *testing.T) {
+func TestLimiterAllowsTheWholeBurst(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for _, requests := range []int{1, 7, 1000, 100_000} { // 7 does not divide a second
+			limiter := NewLimiter(nil, slog.New(slog.DiscardHandler))
+			if allowed, _ := calls(limiter, "key", requests+1, requests, 1); allowed != requests {
+				t.Errorf("%d calls at once, want %d", allowed, requests)
+			}
+		}
+	})
+}
 
-	limiter := NewLimiter()
-	if limiter == nil {
-		t.Fatal("NewLimiter() = nil")
+func TestLimiterBuckets(t *testing.T) {
+	t.Parallel()
+	limiter := NewLimiter(nil, slog.New(slog.DiscardHandler))
+	for _, test := range []struct {
+		name, key string
+		requests  int
+		allowed   int
+	}{
+		{"first agent", RateLimitKey("agent", "a", "tickets.read"), 1, 1},
+		{"again", RateLimitKey("agent", "a", "tickets.read"), 1, 0},
+		{"second agent", RateLimitKey("agent", "b", "tickets.read"), 1, 1},
+		{"another tool", RateLimitKey("agent", "a", "tickets.update"), 1, 1},
+		{"names that look the same together", RateLimitKey("agent", "a\",\"tickets", "read"), 1, 1},
+		{"a tool for all agents", RateLimitKey("tool", "a", "tickets.read"), 1, 1},
+		{"the same with another agent", RateLimitKey("tool", "b", "tickets.read"), 1, 0},
+		{"a raised limit counts anew", RateLimitKey("agent", "a", "tickets.read"), 2, 2},
+	} {
+		if allowed, _ := calls(limiter, test.key, 3, test.requests, 3600); allowed != test.allowed {
+			t.Errorf("%s: %d calls, want %d", test.name, allowed, test.allowed)
+		}
 	}
-	if allowed, retry := limiter.Allow("", 1, 60); allowed || retry != time.Second {
-		t.Fatalf("Allow(empty key) = %v, %s, want false,1s", allowed, retry)
-	}
-	if allowed, _ := limiter.Allow("key", 0, 60); allowed {
-		t.Fatal("Allow(requests=0) = true, want false")
-	}
-	if allowed, _ := limiter.Allow("key", 1, 0); allowed {
-		t.Fatal("Allow(window=0) = true, want false")
-	}
-	fallback := NewLimiterWithClock(nil)
-	if allowed, _ := fallback.Allow("key", 1, 60); !allowed {
-		t.Fatal("NewLimiterWithClock(nil) should fall back to time.Now")
+	for _, bad := range []struct {
+		key              string
+		requests, window int
+	}{{"", 1, 60}, {"key", 0, 60}, {"key", 1, 0}} {
+		if allowed, wait := calls(limiter, bad.key, 1, bad.requests, bad.window); allowed != 0 || wait != time.Second {
+			t.Errorf("%+v: %d calls, wait %s, want none and 1s", bad, allowed, wait)
+		}
 	}
 }
 
 func TestLimiterConcurrentBurst(t *testing.T) {
 	t.Parallel()
-
-	fixedNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	limiter := NewLimiterWithClock(func() time.Time { return fixedNow })
-	const burst = 5
-	var allowedCount atomic.Int64
+	limiter := NewLimiter(nil, slog.New(slog.DiscardHandler))
+	var allowed atomic.Int64
 	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if allowed, _ := limiter.Allow("shared", burst, 60); allowed {
-				allowedCount.Add(1)
+	for range 50 {
+		wg.Go(func() {
+			if ok, _ := limiter.Allow(context.Background(), "key", 5, 3600); ok {
+				allowed.Add(1)
 			}
-		}()
+		})
 	}
 	wg.Wait()
-	if got := allowedCount.Load(); got != burst {
-		t.Fatalf("allowed calls = %d, want exactly burst %d", got, burst)
+	if got := allowed.Load(); got != 5 {
+		t.Fatalf("%d calls, want 5", got)
+	}
+}
+
+// slowCounter stands for the database.
+type slowCounter struct {
+	delay time.Duration
+	err   error
+	level time.Duration // of the bucket, before the call
+	asked int
+}
+
+func (c *slowCounter) CountCall(ctx context.Context, _ string, perCall, window time.Duration) (bool, time.Duration, error) {
+	c.asked++
+	select {
+	case <-time.After(c.delay):
+	case <-ctx.Done():
+		return false, 0, ctx.Err()
+	}
+	if c.err != nil {
+		return false, 0, c.err
+	}
+	if c.level+perCall > window {
+		return false, c.level, nil
+	}
+	c.level += perCall
+	return true, c.level, nil
+}
+
+// TestLimiterWithoutDatabase has a database that is slow or fails. The limit of the
+// gateway itself still applies, and calls do not have to wait for the database.
+func TestLimiterWithoutDatabase(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]slowCounter{
+		"slow":  {delay: time.Minute},
+		"fails": {err: errors.New("connection refused")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				counter := &slowCounter{level: 10 * time.Minute} // other gateways had one call of six
+				limiter := NewLimiter(counter, slog.New(slog.NewTextHandler(&log, nil)))
+				if allowed, _ := calls(limiter, "key", 2, 6, 3600); allowed != 2 || counter.asked != 2 {
+					t.Fatalf("%d calls, asked %d times, want 2 and 2", allowed, counter.asked)
+				}
+
+				counter.delay, counter.err, counter.asked = broken.delay, broken.err, 0
+				start := time.Now()
+				if allowed, _ := calls(limiter, "key", 6, 6, 3600); allowed != 3 {
+					t.Errorf("%d more calls without the database, want 3", allowed)
+				}
+				if waited := time.Since(start); waited > sharedCountTimeout || counter.asked != 1 || strings.Count(log.String(), "\n") != 1 {
+					t.Errorf("waited %s, asked %d times, log = %s\nwant to ask once", waited, counter.asked, log.String())
+				}
+
+				// The database works again. Meanwhile, another gateway had calls too.
+				counter.delay, counter.err, counter.asked = 0, nil, 0
+				counter.level = time.Hour
+				time.Sleep(sharedCountPause)
+				if allowed, _ := calls(limiter, "another key", 3, 6, 3600); allowed != 0 || counter.asked != 1 {
+					t.Errorf("%d calls, asked %d times, want none, and to ask once", allowed, counter.asked)
+				}
+			})
+		})
+	}
+}
+
+// An agent must not get out of the shared count by closing the connection.
+func TestLimiterCountsCallsOfAgentsThatHaveGone(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	counter := &slowCounter{level: time.Hour}
+	limiter := NewLimiter(counter, slog.New(slog.DiscardHandler))
+	if allowed, _ := limiter.Allow(ctx, "key", 6, 3600); allowed || counter.asked != 1 {
+		t.Errorf("allowed = %t, asked %d times, want to ask once and refuse", allowed, counter.asked)
 	}
 }

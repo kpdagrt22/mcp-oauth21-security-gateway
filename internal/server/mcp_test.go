@@ -230,7 +230,7 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 	if err != nil {
 		t.Fatalf("NewJSONRPCDecoder() error = %v", err)
 	}
-	limiter := guardrails.NewLimiter()
+	limiter := guardrails.NewLimiter(nil, discardLogger())
 	authenticator, err := policy.NewAuthenticator(pol, jwtManager, authedStore, mcpTestAudience)
 	if err != nil {
 		t.Fatalf("NewAuthenticator() error = %v", err)

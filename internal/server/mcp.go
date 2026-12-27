@@ -153,7 +153,7 @@ func (s *Server) checkPolicy(ctx context.Context, principal policy.Principal, to
 		return nil
 	}
 	key := guardrails.RateLimitKey(toolPolicy.RateLimit.Scope, principal.Agent.ID, toolName)
-	allowed, retryAfter := s.deps.Limiter.Allow(key, toolPolicy.RateLimit.Requests, toolPolicy.RateLimit.WindowSeconds)
+	allowed, retryAfter := s.deps.Limiter.Allow(ctx, key, toolPolicy.RateLimit.Requests, toolPolicy.RateLimit.WindowSeconds)
 	if allowed {
 		return nil
 	}
