@@ -1,0 +1,40 @@
+# One pull request a month for each kind. Security fixes do not wait for it. A new version
+# has to be a week old, because most malicious ones are found in the first days.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: [/, /demo]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        patterns: ["*"]
+  - package-ecosystem: terraform
+    directory: /deploy/terraform
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      terraform:
+        patterns: ["*"]

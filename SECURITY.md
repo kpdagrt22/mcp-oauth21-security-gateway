@@ -39,4 +39,4 @@ Please redact credentials, OAuth tokens, authorization codes, refresh tokens, da
 - No static cloud credentials, OAuth client secrets, refresh tokens, JWT signing keys, or database passwords may be committed to this repository.
 - Values in `docker-compose.yml` are clearly marked non-secret local-development placeholders and must never be reused in any deployed environment.
 - Production credentials must be supplied through a secret manager or workload identity mechanism; `.env*`, local databases, and build artifacts are git-ignored.
-- The planned OAuth 2.1 design requires PKCE `S256`, bans implicit and resource-owner-password flows, stores only SHA-256 hashes of refresh tokens, and rotates refresh tokens within token families.
+- The gateway requires PKCE `S256`, has no implicit or password flow, stores only SHA-256 hashes of refresh tokens, and rotates them.

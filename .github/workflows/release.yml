@@ -69,16 +69,41 @@ jobs:
             --tag "$IMAGE:${GITHUB_REF_NAME#v}" .
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")" >> "$GITHUB_OUTPUT"
 
+      - name: List the components of the image (SBOM)
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          SYFT: ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+        run: |
+          # The image for arm64 has the same ones.
+          docker run --rm "$SYFT" scan "registry:$IMAGE@$DIGEST" --platform linux/amd64 --quiet --output spdx-json \
+            > "dist/mcp-gateway_${GITHUB_REF_NAME#v}_image.spdx.json"
+          echo "SBOM=dist/mcp-gateway_${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
       - name: Attest the archives
+        id: archives
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+
+      - name: Attest the components of the archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+          sbom-path: ${{ env.SBOM }}.spdx.json
 
       - name: Attest the image
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest the components of the image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: ${{ env.SBOM }}_image.spdx.json
           push-to-registry: true
 
       - name: Set up Helm
@@ -106,9 +131,31 @@ jobs:
           subject-digest: ${{ steps.chart.outputs.digest }}
           push-to-registry: true
 
-      - name: Prepare the draft release
+      - name: Check the release as docs/check-a-release.md says
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/checksums.txt \
+          version="${GITHUB_REF_NAME#v}"
+          components=(--predicate-type https://spdx.dev/Document/v2.3)
+          check() {
+            echo "==> $*"
+            gh attestation verify "$@" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          }
+          check "oci://$IMAGE:$version"
+          check "oci://$IMAGE:$version" "${components[@]}"
+          check "oci://ghcr.io/$GITHUB_REPOSITORY_OWNER/charts/${GITHUB_REPOSITORY#*/}:$version"
+          for file in dist/*.tar.gz dist/*.zip; do
+            check "$file"
+            check "$file" "${components[@]}"
+          done
+          scripts/rebuild-release.sh "$GITHUB_REF_NAME" "dist/mcp-gateway_${version}_linux_amd64.tar.gz"
+
+      - name: Prepare the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNATURE: ${{ steps.archives.outputs.bundle-path }}
+        run: |
+          cp "$SIGNATURE" "dist/mcp-gateway_${GITHUB_REF_NAME#v}.sigstore.json"
+          gh release create "$GITHUB_REF_NAME" dist/* \
             --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

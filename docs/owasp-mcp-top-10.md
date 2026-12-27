@@ -88,10 +88,13 @@ The gateway is itself a part of your supply chain:
 
 | Protection | Test |
 | --- | --- |
-| You can check that a release was built from this repository: `gh attestation verify <file> --repo kpdagrt22/mcp-oauth21-security-gateway` | [`release.yml`](../.github/workflows/release.yml) signs the image, the chart and the binaries |
-| Each pull request is searched for secrets and for known vulnerabilities in the Go code | [`ci.yml`](../.github/workflows/ci.yml) runs Gitleaks and govulncheck |
+| You can [check](check-a-release.md) that a release was built from this repository, and what is inside | [`release.yml`](../.github/workflows/release.yml) signs the image, the chart, the binaries and the lists of components, and then checks them |
+| You can build a released binary again, and get the same file | `release.yml` runs [`rebuild-release.sh`](../scripts/rebuild-release.sh) |
+| Each pull request is searched for secrets, for known vulnerabilities in Go modules, and for security problems in the code | [`ci.yml`](../.github/workflows/ci.yml) runs Gitleaks and govulncheck, and [`codeql.yml`](../.github/workflows/codeql.yml) CodeQL |
 
-**Not covered:** the releases have no list of their components (SBOM) yet. ([#56](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/56))
+The releases have signatures since 0.1.0, and a list of components from the one after 0.4.1 on.
+
+**Not covered:** you can build the binaries again and compare them, but not the image. One person maintains this project, so changes have no review by a second one.
 
 ## MCP05: Command injection and execution
 

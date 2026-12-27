@@ -176,6 +176,8 @@ The `speed` job runs the [load test](performance.md) and fails if a call takes m
 
 The `chart` job runs `scripts/test-chart.sh`, which installs the Helm chart in a kind cluster and runs the README demo against it.
 
+[`codeql.yml`](../.github/workflows/codeql.yml) searches the code for security problems, and [`scorecard.yml`](../.github/workflows/scorecard.yml) rates how the repository protects itself. Both write what they find into the Security tab.
+
 Local equivalents: `gofmt -s -l .`, `go vet ./...`, `go test -race -cover ./...`, `golangci-lint run ./...`, `govulncheck ./...`, `bash scripts/e2e-demo.sh`, `python3 scripts/test-guide.py`, `python3 scripts/test-upgrade.py`, `docker build -t mcp-gateway:ci-test .`, and the Terraform targets `make tf-fmt tf-validate tf-lint tf-checkov`.
 
 ## Repository Layout
@@ -208,6 +210,8 @@ loadtest/                           Compose file of the load test
 migrations/                         Embedded PostgreSQL up/down migrations
 scripts/agent.py                    The agent of the two Python tests
 scripts/e2e-demo.sh                 Automated local end-to-end curl demo
+scripts/build-release.sh            Builds the archives of a release and the list of their components
+scripts/rebuild-release.sh          Builds a released binary again and compares it
 scripts/test-chart.sh               Installs the Helm chart in a kind cluster and tests it
 scripts/test-guide.py               Runs the commands of docs/first-two-weeks.md in order
 scripts/test-upgrade.py             Upgrades from the last release while agents work, and goes back
@@ -218,4 +222,4 @@ schemas/                            Embedded Draft 2020-12 policy schema
 
 1. Add a `## <version>` section to [`CHANGELOG.md`](../CHANGELOG.md). It becomes the release notes. Update the image tag in the README and in `examples/*/compose.yaml`. After the release, do the same in `loadtest/compose.yaml`, which tells the load test and the upgrade test what the last release is.
 2. After CI passes on `main`, tag that commit: `git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0`.
-3. [`release.yml`](../.github/workflows/release.yml) pushes the image and the Helm chart and creates a **draft** release with the binaries. Check the draft, then publish it.
+3. [`release.yml`](../.github/workflows/release.yml) pushes the image and the Helm chart and signs everything, checks it as [described for users](check-a-release.md), and creates a **draft** release with the binaries. Read the draft, then publish it.
