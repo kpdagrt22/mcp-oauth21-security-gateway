@@ -21,8 +21,7 @@ Moves old audit records out of the database. The first command writes them to
 standard output, still encrypted, and changes nothing. Store the file in a safe
 place. The second command then deletes the records in the file from the database.
 "mcp-gateway audit -archive <file>" reads and checks them. It needs
-GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK, and GATEWAY_TRACE_KEY_ID if the
-gateway uses it.
+GATEWAY_DATABASE_URL and the settings of the audit key, GATEWAY_TRACE_*.
 
 Options:
 `

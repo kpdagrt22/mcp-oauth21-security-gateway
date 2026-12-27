@@ -21,7 +21,7 @@ func TestArchiveCommandRefusesBadInput(t *testing.T) {
 		{"both at once", database, []string{"-before", "2160h", "-remove", "x"}, "use either -before or -remove"},
 		{"bad time", database, []string{"-before", "last month"}, "use a duration such as 24h"},
 		{"extra argument", database, []string{"-before", "2160h", "x"}, `unexpected argument "x"`},
-		{"no database", "", []string{"-remove", "x"}, "GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required"},
+		{"no database", "", []string{"-remove", "x"}, "GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GATEWAY_DATABASE_URL", tt.databaseURL)

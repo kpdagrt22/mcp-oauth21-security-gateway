@@ -105,10 +105,10 @@ func TestPermissionsCommandRefusesBadInput(t *testing.T) {
 	t.Setenv("GATEWAY_DATABASE_URL", "")
 	t.Setenv("GATEWAY_POLICY_PATH", "../../configs/policy.example.json")
 	for want, args := range map[string][]string{
-		"GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required": nil,
-		`unexpected argument "triage"`:                            {"triage"},
-		`the policy has no agent "other"`:                         {"-agent", "other"},
-		"-policy or GATEWAY_POLICY_PATH is required":              {"-policy", ""},
+		"GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required": nil,
+		`unexpected argument "triage"`:               {"triage"},
+		`the policy has no agent "other"`:            {"-agent", "other"},
+		"-policy or GATEWAY_POLICY_PATH is required": {"-policy", ""},
 		"load policy":            {"-policy", "missing.json"},
 		"use a duration such as": {"-since", "90d"},
 	} {

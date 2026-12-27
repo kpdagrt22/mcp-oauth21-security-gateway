@@ -150,7 +150,7 @@ func (e *Encryptor) Decrypt(ctx context.Context, encrypted Encrypted, eventID, a
 
 	dek, err := reader.UnwrapDEK(ctx, encrypted.WrappedDEK, eventID, agentID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: unwrap DEK", ErrDecrypt)
+		return nil, fmt.Errorf("%w: unwrap DEK: %w", ErrDecrypt, err)
 	}
 	defer clear(dek)
 	if len(dek) != DEKSize {

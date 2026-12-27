@@ -33,6 +33,7 @@ Each protection below names the test that proves it. A test in CI checks that th
 | If somebody uses an old refresh token again, the whole session ends | [`TestRefreshTokenReuseRevokesWholeFamily`](../internal/oauth/service_test.go) |
 | One command ends all sessions of an agent at once, including access tokens already issued | [`TestListAndEndSessions`](../internal/store/postgres/sessions_test.go), [`TestEndSessionsCatchesClientsInTheMiddleOfARequest`](../internal/store/postgres/sessions_test.go) |
 | The signing key and the audit key can be replaced while agents work. A stolen signing key is worthless at once | [`TestReplaceKeysWhileGatewaysRun`](../cmd/gateway/keys_test.go) |
+| With [the audit key in AWS KMS](reference.md#the-audit-key-in-aws-kms), not even the gateway can read the audit trail | [`TestAuditKeyInKMS`](../cmd/gateway/kms_test.go) |
 | The MCP server never gets the token of the agent | [`TestMCPToolsCallAllowedRedactsTraceButForwardsOriginal`](../internal/server/mcp_test.go) |
 | Known forms of secrets and personal data are removed from the audit trail before it is encrypted | [`TestRedactorScrubsPIIAndSecrets`](../internal/guardrails/redact_test.go), [`TestMCPToolsCallAllowedRedactsTraceButForwardsOriginal`](../internal/server/mcp_test.go) |
 
@@ -40,7 +41,7 @@ Each protection below names the test that proves it. A test in CI checks that th
 
 - **Results reach the agent unchanged.** If a tool returns a password, the model has it. Leave such tools out of your policy. ([#50](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/50))
 - Secrets in an unusual form stay in the audit trail, unless your policy removes the argument.
-- The gateway reads its own keys from environment variables. ([#49](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/49))
+- The key that signs tokens is an environment variable. Whoever reads it can issue tokens until you [replace it](reference.md#replace-the-keys).
 - Secrets that are stored in the MCP server or in the client
 
 ## MCP02: Privilege escalation via scope creep

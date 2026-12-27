@@ -21,6 +21,7 @@ import (
 
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/awskms"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
@@ -163,11 +164,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("initialize JWT manager: %w", err)
 	}
 
-	traceKEK, err := resolveTraceKEK(cfg, logger)
+	auditKey, auditSecret, err := resolveAuditKey(startupCtx, cfg, jwtSeeds[0], logger)
 	if err != nil {
 		return err
 	}
-	encryptor, err := newTraceEncryptor(cfg, traceKEK)
+	encryptor, err := newTraceEncryptor(startupCtx, cfg, auditKey, logger)
 	if err != nil {
 		return err
 	}
@@ -176,8 +177,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("initialize audit recorder: %w", err)
 	}
 
-	redactionKey := sha256.Sum256(append([]byte("mcp-oauth21-gateway:redaction-key:v1\x00"), traceKEK...))
-	redactor, err := guardrails.NewRedactor(redactionKey[:])
+	redactor, err := guardrails.NewRedactor(deriveKeys("redaction-key", [][]byte{auditSecret})[0])
 	if err != nil {
 		return fmt.Errorf("initialize redactor: %w", err)
 	}
@@ -442,6 +442,31 @@ func newCompanySignIn(ctx context.Context, cfg config.Config, jwtSeeds [][]byte,
 		}
 	}()
 	return company, nil
+}
+
+// resolveAuditKey returns the key for new audit records, and the secret from which the
+// key for the hashes in them comes. A key in AWS KMS never leaves it, so the hashes then
+// depend on the signing key.
+func resolveAuditKey(ctx context.Context, cfg config.Config, jwtSeed []byte, logger *slog.Logger) (envelope.KeyWrapper, []byte, error) {
+	if cfg.TraceKMSKey == "" {
+		kek, err := resolveTraceKEK(cfg, logger)
+		if err != nil {
+			return nil, nil, err
+		}
+		key, err := envelope.NewAESGCMKeyWrapper(cfg.TraceKeyID, kek)
+		if err != nil {
+			return nil, nil, fmt.Errorf("initialize trace key wrapper: %w", err)
+		}
+		return key, kek, nil
+	}
+	key, err := awskms.New(ctx, cfg.TraceKMSKey, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := key.Check(ctx); err != nil {
+		return nil, nil, fmt.Errorf("the gateway cannot use GATEWAY_TRACE_KMS_KEY: %w", err)
+	}
+	return key, jwtSeed, nil
 }
 
 func resolveTraceKEK(cfg config.Config, logger *slog.Logger) ([]byte, error) {

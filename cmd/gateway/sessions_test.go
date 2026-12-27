@@ -353,12 +353,12 @@ func TestSessionsCommandStopsAnAgent(t *testing.T) {
 func TestSessionsCommandRefusesBadInput(t *testing.T) {
 	t.Setenv("GATEWAY_DATABASE_URL", "")
 	for want, args := range map[string][]string{
-		"GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required": nil,
-		`unexpected argument "support-triage"`:                    {"support-triage"},
-		"-end needs either":                                       {"-end"},
-		"or -all for every session":                               {"-end", "-all", "-agent", "support-triage"},
-		"-all and -reason need -end":                              {"-all"},
-		"-reason need -end":                                       {"-reason", "test"},
+		"GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required": nil,
+		`unexpected argument "support-triage"`: {"support-triage"},
+		"-end needs either":                    {"-end"},
+		"or -all for every session":            {"-end", "-all", "-agent", "support-triage"},
+		"-all and -reason need -end":           {"-all"},
+		"-reason need -end":                    {"-reason", "test"},
 	} {
 		if out, err := runCommand(sessionsCommand, args...); err == nil || !strings.Contains(err.Error(), want) || out != "" {
 			t.Errorf("sessions %v = %q, %v, want %q", args, out, err, want)

@@ -20,8 +20,8 @@ import (
 const permissionsUsage = `Usage: mcp-gateway permissions [options]
 
 Lists which tools each agent may call, and how often it did, so that you can take
-away what nobody needs. It needs GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK, and
-GATEWAY_TRACE_KEY_ID if the gateway uses it.
+away what nobody needs. It needs GATEWAY_DATABASE_URL and the settings of the
+audit key, GATEWAY_TRACE_*.
 
 Options:
 `

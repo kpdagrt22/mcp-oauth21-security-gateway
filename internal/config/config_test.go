@@ -17,6 +17,8 @@ func mapLookup(values map[string]string) lookupFunc {
 	}
 }
 
+const testKMSKey = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+
 func testKey() string {
 	return base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 }
@@ -162,6 +164,8 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "other JWT key wrong length", env: map[string]string{envJWTOtherKeys: testKey() + ",c2hvcnQ"}, wantErr: envJWTOtherKeys + ": key 2 must decode to exactly 32 bytes"},
 		{name: "other trace key without ID", env: map[string]string{envTraceOtherKeys: testKey()}, wantErr: envTraceOtherKeys + ": entry 1 must look like ID=key"},
 		{name: "other trace key with padding", env: map[string]string{envTraceOtherKeys: "2025=" + testKey() + "="}, wantErr: envTraceOtherKeys + ": the key of entry 1 must decode"},
+		{name: "trace KEK and KMS key", env: map[string]string{envTraceKEK: testKey(), envTraceKMSKey: testKMSKey}, wantErr: "move the old key to " + envTraceOtherKeys},
+		{name: "KMS key twice", env: map[string]string{envTraceKMSKey: testKMSKey, envTraceOtherKeys: testKMSKey}, wantErr: envTraceOtherKeys + ": entry 1 is there twice"},
 		{name: "two other trace keys with one ID", env: map[string]string{envTraceOtherKeys: "2025=" + testKey() + ",2025=" + testKey()}, wantErr: envTraceOtherKeys + ": entry 2 has the same ID"},
 	}
 
@@ -201,6 +205,23 @@ func TestLoadOtherKeys(t *testing.T) {
 	_, err = load(mapLookup(map[string]string{envJWTOtherKeys: secret, envTraceOtherKeys: secret + ",2025=" + secret}))
 	if err == nil || strings.Contains(err.Error(), secret) {
 		t.Errorf("load() error = %v, want one without the key", err)
+	}
+}
+
+func TestLoadKMSKey(t *testing.T) {
+	t.Parallel()
+	env := productionEnv()
+	delete(env, envTraceKEK)
+	env[envTraceKMSKey] = testKMSKey
+	// The default ID does not count, because the ARN is the ID.
+	env[envTraceOtherKeys] = defaultTraceKeyID + "=" + testKey() + "," + testKMSKey + "-old"
+	got, err := load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TraceKey{{ID: defaultTraceKeyID, KEK: testKey()}, {ID: testKMSKey + "-old"}}
+	if got.TraceKMSKey != testKMSKey || !reflect.DeepEqual(got.TraceOtherKeys, want) {
+		t.Errorf("load() = %q, %+v, want %q, %+v", got.TraceKMSKey, got.TraceOtherKeys, testKMSKey, want)
 	}
 }
 

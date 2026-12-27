@@ -14,6 +14,7 @@ import (
 
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/awskms"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
@@ -24,8 +25,7 @@ const auditUsage = `Usage: mcp-gateway audit [options]
 
 Prints the audit trail as JSON, one record per line, oldest first. With
 -verify, it checks instead that no record is missing or changed. It needs
-GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK, and GATEWAY_TRACE_KEY_ID if the
-gateway uses it.
+GATEWAY_DATABASE_URL and the settings of the audit key, GATEWAY_TRACE_*.
 
 Options:
 `
@@ -91,7 +91,7 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	var err error
 	if archive != nil && !*verify {
 		// An auditor with the file and the key needs no access to the database.
-		recorder, err = openArchive()
+		recorder, err = openArchive(ctx)
 	} else {
 		var persistence *postgres.Store
 		if persistence, recorder, err = openAuditTrail(ctx, nil); err == nil {
@@ -132,10 +132,10 @@ func openAuditTrail(ctx context.Context, logger *slog.Logger) (*postgres.Store, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("load configuration: %w", err)
 	}
-	if cfg.DatabaseURL == "" || cfg.TraceKEK == "" {
-		return nil, nil, errors.New("GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required")
+	if cfg.DatabaseURL == "" || !hasTraceKey(cfg) {
+		return nil, nil, errors.New("GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required")
 	}
-	encryptor, err := openTraceEncryptor(cfg)
+	encryptor, err := openTraceEncryptor(ctx, cfg, logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -152,27 +152,69 @@ func openAuditTrail(ctx context.Context, logger *slog.Logger) (*postgres.Store, 
 }
 
 // openArchive returns an audit trail that can only read archives.
-func openArchive() (*audit.Recorder, error) {
+func openArchive(ctx context.Context) (*audit.Recorder, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load configuration: %w", err)
 	}
-	if cfg.TraceKEK == "" {
-		return nil, errors.New("GATEWAY_TRACE_KEK is required")
+	if !hasTraceKey(cfg) {
+		return nil, errors.New("an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) is required")
 	}
-	encryptor, err := openTraceEncryptor(cfg)
+	encryptor, err := openTraceEncryptor(ctx, cfg, nil)
 	if err != nil {
 		return nil, err
 	}
 	return audit.NewRecorder(memory.New(), encryptor)
 }
 
-func openTraceEncryptor(cfg config.Config) (*envelope.Encryptor, error) {
-	kek, err := decodeBase64Key(cfg.TraceKEK)
+func hasTraceKey(cfg config.Config) bool {
+	return cfg.TraceKEK != "" || cfg.TraceKMSKey != ""
+}
+
+func openTraceEncryptor(ctx context.Context, cfg config.Config, logger *slog.Logger) (*envelope.Encryptor, error) {
+	key, err := newTraceKey(ctx, cfg.TraceKeyID, cfg.TraceKEK, cfg.TraceKMSKey, logger)
 	if err != nil {
-		return nil, fmt.Errorf("decode GATEWAY_TRACE_KEK: %w", err)
+		return nil, err
 	}
-	return newTraceEncryptor(cfg, kek)
+	return newTraceEncryptor(ctx, cfg, key, logger)
+}
+
+// newTraceKey uses the key in AWS KMS if there is an ARN.
+func newTraceKey(ctx context.Context, id, kek, arn string, logger *slog.Logger) (envelope.KeyWrapper, error) {
+	if arn != "" {
+		return awskms.New(ctx, arn, logger)
+	}
+	key, err := decodeBase64Key(kek)
+	if err != nil {
+		return nil, fmt.Errorf("decode the audit key %q: %w", id, err)
+	}
+	wrapper, err := envelope.NewAESGCMKeyWrapper(id, key)
+	if err != nil {
+		return nil, fmt.Errorf("initialize the audit key %q: %w", id, err)
+	}
+	return wrapper, nil
+}
+
+// newTraceEncryptor encrypts new records with key, and can also read the ones of the
+// other keys.
+func newTraceEncryptor(ctx context.Context, cfg config.Config, key envelope.KeyWrapper, logger *slog.Logger) (*envelope.Encryptor, error) {
+	var others []envelope.KeyWrapper
+	for _, other := range cfg.TraceOtherKeys {
+		var arn string
+		if other.KEK == "" {
+			arn = other.ID
+		}
+		wrapper, err := newTraceKey(ctx, other.ID, other.KEK, arn, logger)
+		if err != nil {
+			return nil, fmt.Errorf("GATEWAY_TRACE_OTHER_KEYS: %w", err)
+		}
+		others = append(others, wrapper)
+	}
+	encryptor, err := envelope.NewEncryptor(key, others...)
+	if err != nil {
+		return nil, fmt.Errorf("initialize trace encryptor: %w", err)
+	}
+	return encryptor, nil
 }
 
 // maxShownProblems keeps the output readable, for example with the wrong key.
@@ -238,30 +280,4 @@ func timeFlag(target *time.Time, now time.Time) func(string) error {
 		*target = parsed
 		return nil
 	}
-}
-
-// newTraceEncryptor encrypts new records with kek, and can also read the ones of the
-// other keys.
-func newTraceEncryptor(cfg config.Config, kek []byte) (*envelope.Encryptor, error) {
-	keyWrapper, err := envelope.NewAESGCMKeyWrapper(cfg.TraceKeyID, kek)
-	if err != nil {
-		return nil, fmt.Errorf("initialize trace key wrapper: %w", err)
-	}
-	var others []envelope.KeyWrapper
-	for _, key := range cfg.TraceOtherKeys {
-		kek, err := decodeBase64Key(key.KEK)
-		if err != nil {
-			return nil, fmt.Errorf("decode the key %q in GATEWAY_TRACE_OTHER_KEYS: %w", key.ID, err)
-		}
-		other, err := envelope.NewAESGCMKeyWrapper(key.ID, kek)
-		if err != nil {
-			return nil, fmt.Errorf("initialize the trace key %q: %w", key.ID, err)
-		}
-		others = append(others, other)
-	}
-	encryptor, err := envelope.NewEncryptor(keyWrapper, others...)
-	if err != nil {
-		return nil, fmt.Errorf("initialize trace encryptor: %w", err)
-	}
-	return encryptor, nil
 }

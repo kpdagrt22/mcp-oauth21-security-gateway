@@ -51,7 +51,8 @@
 | `GATEWAY_AUDIENCE` | `http://localhost:8080/mcp` | Required `resource`/JWT `aud`; explicit value required in staging/production |
 | `GATEWAY_JWT_PRIVATE_KEY` | `""` | Unpadded base64url 32-byte Ed25519 seed; required in staging/production |
 | `GATEWAY_JWT_OTHER_KEYS` | `""` | More signing keys, separated by commas. The gateway accepts their tokens, but does not sign with them. See [Replace the keys](#replace-the-keys). |
-| `GATEWAY_TRACE_KEK` | `""` | Unpadded base64url 32-byte AES-256 KEK; required in staging/production |
+| `GATEWAY_TRACE_KEK` | `""` | Unpadded base64url 32-byte AES-256 KEK; staging/production require it or `GATEWAY_TRACE_KMS_KEY` |
+| `GATEWAY_TRACE_KMS_KEY` | `""` | ARN of a key in AWS KMS, instead of `GATEWAY_TRACE_KEK`. See [The audit key in AWS KMS](#the-audit-key-in-aws-kms). |
 | `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers); required in staging/production. Empty refuses every request. |
 | `GATEWAY_CLIENTS` | `""` | JSON array of the clients that may connect without a row in the database, see [Clients](#clients) |
 | `GATEWAY_OIDC_ISSUER` | `""` | Turns on the [company login](#company-login): the issuer URL of the identity provider, exactly as the provider writes it |
@@ -59,8 +60,8 @@
 | `GATEWAY_OIDC_CLIENT_SECRET` | `""` | Client secret of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
 | `GATEWAY_OIDC_SCOPES` | `openid email profile` | Scopes to ask the provider for, separated by spaces |
 | `GATEWAY_OIDC_GROUPS_CLAIM` | `groups` | Claim of the ID token that lists a person's groups |
-| `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | The name of `GATEWAY_TRACE_KEK`. Each audit record says which key it needs. |
-| `GATEWAY_TRACE_OTHER_KEYS` | `""` | More audit keys, as `ID=key,ID=key`. The gateway only reads old records with them. See [Replace the keys](#replace-the-keys). |
+| `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | The name of `GATEWAY_TRACE_KEK`. Each audit record says which key it needs. A key in AWS KMS does not need one. |
+| `GATEWAY_TRACE_OTHER_KEYS` | `""` | More audit keys, as `ID=key`, or the ARN of a key in AWS KMS, separated by commas. The gateway only reads old records with them. See [Replace the keys](#replace-the-keys). |
 | `GATEWAY_UPSTREAM_MCP_URL` | `""` | Upstream MCP HTTP(S) endpoint; `/mcp` returns `503` if unset; required in staging/production |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `10s` | Upstream HTTP client timeout (must be less than `GATEWAY_HTTP_WRITE_TIMEOUT`) |
 | `GATEWAY_MAX_REQUEST_BYTES` | `1048576` | Maximum request and upstream response body size |
@@ -154,7 +155,7 @@ mcp-gateway sessions -end -agent support-triage -reason "unexpected refunds"
 - To end every session, use `-end -all`.
 - If nothing matches, it exits with status 1, so that you notice a typing mistake.
 - The audit trail gets an `oauth.session.ended` record per session, with the text from `-reason`. The log line for it goes to the output of the command, not to the log of the gateway. The record cannot say who ran the command. In Kubernetes, the audit log of the cluster can.
-- It needs `GATEWAY_DATABASE_URL`, `GATEWAY_TRACE_KEK` and, if you changed it, `GATEWAY_TRACE_KEY_ID`.
+- It needs `GATEWAY_DATABASE_URL` and the settings of the [audit key](#replace-the-keys).
 
 The [runbook](runbook.md) has the steps for an agent that does something wrong.
 
@@ -194,7 +195,7 @@ mcp-gateway audit -since 24h -type mcp.tool.denied
 ```
 
 - **Filters:** `-since`, `-until`, `-agent`, `-tool` and `-type`. Times are a duration such as `24h`, or a date such as `2026-12-31T00:00:00Z`.
-- **Settings:** it needs `GATEWAY_DATABASE_URL`, `GATEWAY_TRACE_KEK` and, if you changed it, `GATEWAY_TRACE_KEY_ID`. It only reads, so a read-only database user is enough.
+- **Settings:** it needs `GATEWAY_DATABASE_URL` and the settings of the [audit key](#replace-the-keys). It only reads, so a read-only database user is enough.
 - **In Kubernetes,** run it in a gateway pod: `kubectl exec deployment/<name> -- /app/gateway audit -since 24h`.
 - **One session:** the records of calls contain a `session_id`, the same as in [`mcp-gateway sessions`](#sessions).
 - **Problems:** it reports records that it cannot decrypt, or whose time or type was changed in the database, and then exits with status 1.
@@ -253,7 +254,7 @@ Removed 41208 of 41208 records from the database.
 
 - **Nothing gets lost on the way.** The first command changes nothing. The second one refuses a file that is not complete, and only deletes records that are in the file with the same content. If it stops halfway, run it again.
 - **The check still works.** Before it deletes anything, the second command writes an encrypted record of the type `audit.archived`, which says what is in the archive. So `audit -verify` can tell these records from ones that somebody deleted. Nobody without the key can write such a record.
-- **Read and check an archive:** `mcp-gateway audit -archive <file>` prints it, with the same filters as above. That only needs `GATEWAY_TRACE_KEK` and not the database, so an auditor can do it. `mcp-gateway audit -verify -archive <file>` checks the database and the archive together. For several files: `cat audit-*.jsonl | mcp-gateway audit -verify -archive -`.
+- **Read and check an archive:** `mcp-gateway audit -archive <file>` prints it, with the same filters as above. That only needs the audit key and not the database, so an auditor can do it. `mcp-gateway audit -verify -archive <file>` checks the database and the archive together. For several files: `cat audit-*.jsonl | mcp-gateway audit -verify -archive -`.
 - **Keep the key** as long as the archive. Without it, nobody can read the file.
 - **Keep the file as long as your rules say.** The gateway does not know when you delete it. The check then goes on saying that these records are in an archive.
 - **It needs the user that owns the table,** because it switches the trigger off for a moment. The gateway uses that user already. Gateways wait for each part of 500 records, normally much less than a second.
@@ -405,6 +406,45 @@ Create each new key with `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'`.
 - **A stolen signing key:** go to step 3 at once, without the old key. All access tokens end, and agents get a new one without another approval.
 - **A stolen audit key:** whoever has it can still read the old records, if they also get into the database. A new key only protects new records. You can [move the old ones](#keep-old-records-somewhere-else) to a safer place.
 - **The hashes in the audit trail change** with the audit key. The same phone number has another `hash` value afterwards.
+
+#### The audit key in AWS KMS
+
+With `GATEWAY_TRACE_KEK`, whoever reads the settings of the gateway can read the audit trail. A key in AWS KMS never leaves it, and IAM decides who may use it:
+
+```sh
+GATEWAY_TRACE_KMS_KEY=arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
+```
+
+It has to be a symmetric key, and the ARN of the key, not of an alias. The gateway uses the credentials of its environment, for example EKS Pod Identity or the role of an ECS task.
+
+**The gateway does not have to be able to read its own audit trail.** Give it only this permission:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "kms:GenerateDataKey",
+  "Resource": "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+  "Condition": {"StringEquals": {"kms:EncryptionContext:purpose": "mcp-gateway-audit"}}
+}
+```
+
+| Who | Needs |
+| --- | --- |
+| The gateway, and `mcp-gateway sessions -end` | `kms:GenerateDataKey` |
+| `mcp-gateway audit` and `permissions` | `kms:Decrypt` |
+| `mcp-gateway archive -remove` | both |
+
+So run the commands that read with the role of an auditor, for example on their own machine or in a job, with the same `GATEWAY_DATABASE_URL`, `GATEWAY_TRACE_KMS_KEY` and `GATEWAY_TRACE_OTHER_KEYS`. In a pod of the gateway, `audit` then answers `AccessDeniedException`. If you do not need this separation, give the gateway both permissions.
+
+- **Move an existing gateway:** set `GATEWAY_TRACE_KMS_KEY`, remove `GATEWAY_TRACE_KEK`, and put the old key into `GATEWAY_TRACE_OTHER_KEYS`, for example `local-dev-v1=<old key>`. Better still: leave it out of the gateway, and give it only to the auditor.
+- **Requests to KMS:** one per hour and gateway, not one per record. Reading needs one for each of these hours. They are in CloudTrail, so you can see who read which hours.
+- **If KMS does not answer,** a running gateway goes on for up to a day and logs a warning every minute. After that, it refuses calls, because it could not record them. A gateway does not start without KMS.
+- **Rotation:** KMS can replace the key material every year by itself. The ARN stays the same, so there is nothing to do here. For another KMS key, put the old ARN into `GATEWAY_TRACE_OTHER_KEYS`.
+- **Do not delete the KMS key** as long as you need the records. KMS waits at least seven days, and after that nobody can read them.
+- **Network:** the gateway needs a way to KMS, and on EKS to the Pod Identity Agent at `169.254.170.23`, port 80. A VPC endpoint for KMS works.
+- **The hashes in the audit trail** come from the signing key then, and change with it.
+
+The signing key for tokens cannot be in KMS yet.
 
 ## Observability Reference
 

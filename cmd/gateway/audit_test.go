@@ -33,8 +33,8 @@ func TestAuditCommandRefusesBadInput(t *testing.T) {
 		args                   []string
 		want                   string
 	}{
-		{"no database", "", kek, nil, "GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required"},
-		{"no key", "postgres://localhost/gateway", "", nil, "GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required"},
+		{"no database", "", kek, nil, "GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required"},
+		{"no key", "postgres://localhost/gateway", "", nil, "GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required"},
 		{"extra argument", "postgres://localhost/gateway", kek, []string{"24h"}, `unexpected argument "24h"`},
 		{"filter with -verify", "postgres://localhost/gateway", kek, []string{"-verify", "-agent", "x"}, "cannot be combined with a filter"},
 		{"-log without -verify", "postgres://localhost/gateway", kek, []string{"-log", "x"}, "-log needs -verify"},

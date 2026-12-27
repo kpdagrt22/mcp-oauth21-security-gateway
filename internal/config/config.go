@@ -34,6 +34,7 @@ const (
 	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
 	envJWTOtherKeys         = "GATEWAY_JWT_OTHER_KEYS"
 	envTraceKEK             = "GATEWAY_TRACE_KEK"
+	envTraceKMSKey          = "GATEWAY_TRACE_KMS_KEY"
 	envTraceOtherKeys       = "GATEWAY_TRACE_OTHER_KEYS"
 	envApprovers            = "GATEWAY_APPROVERS"
 	envClients              = "GATEWAY_CLIENTS"
@@ -64,6 +65,7 @@ const (
 	defaultOIDCScopes       = "openid email profile"
 	defaultOIDCGroupsClaim  = "groups"
 	defaultTraceKeyID       = "local-dev-v1"
+	kmsPrefix               = "arn:"
 	defaultUpstreamTimeout  = 10 * time.Second
 	defaultMaxRequestBytes  = 1 << 20
 	defaultAuthCodeTTL      = 5 * time.Minute
@@ -93,6 +95,8 @@ type Config struct {
 	// JWTOtherKeys sign nothing, but the gateway accepts what they signed.
 	JWTOtherKeys []string
 	TraceKEK     string
+	// TraceKMSKey is the ARN of a key in AWS KMS, instead of a TraceKEK.
+	TraceKMSKey string
 	// TraceOtherKeys encrypt nothing, but the gateway can read what they encrypted.
 	TraceOtherKeys  []TraceKey
 	Approvers       string
@@ -110,7 +114,7 @@ type Config struct {
 // TraceKey is a key for audit records. Each record says which one it needs.
 type TraceKey struct {
 	ID  string
-	KEK string
+	KEK string // empty for a key in AWS KMS, because its ID is the ARN
 }
 
 // OIDCConfig connects the approval page to the company login. Without an Issuer,
@@ -186,6 +190,7 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envAudience, &cfg.Audience)
 	setString(envJWTPrivateKey, &cfg.JWTPrivateKey)
 	setString(envTraceKEK, &cfg.TraceKEK)
+	setString(envTraceKMSKey, &cfg.TraceKMSKey)
 	setString(envApprovers, &cfg.Approvers)
 	setString(envClients, &cfg.Clients)
 	setString(envOIDCIssuer, &cfg.OIDC.Issuer)
@@ -202,6 +207,10 @@ func load(lookup lookupFunc) (Config, error) {
 	var errs []error
 	cfg.JWTOtherKeys = splitList(jwtOtherKeys)
 	for _, entry := range splitList(traceOtherKeys) {
+		if strings.HasPrefix(entry, kmsPrefix) && !strings.Contains(entry, "=") {
+			cfg.TraceOtherKeys = append(cfg.TraceOtherKeys, TraceKey{ID: entry})
+			continue
+		}
 		// A key contains no equals sign, an ID may.
 		if end := strings.LastIndexByte(entry, '='); end >= 0 {
 			cfg.TraceOtherKeys = append(cfg.TraceOtherKeys, TraceKey{ID: strings.TrimSpace(entry[:end]), KEK: strings.TrimSpace(entry[end+1:])})
@@ -380,8 +389,22 @@ func (c Config) Validate() error {
 	// Records would get the wrong ID if only the key or only its ID was replaced. Then
 	// two of these are the same.
 	traceKeyIDs, traceKeys := map[string]bool{c.TraceKeyID: true}, map[string]bool{c.TraceKEK: true}
+	if c.TraceKMSKey != "" {
+		if c.TraceKEK != "" {
+			errs = append(errs, fmt.Errorf("%s and %s cannot both be set; move the old key to %s as ID=key", envTraceKEK, envTraceKMSKey, envTraceOtherKeys))
+		}
+		traceKeyIDs = map[string]bool{c.TraceKMSKey: true}
+	}
 	for i, key := range c.TraceOtherKeys {
-		switch err := validateBase64Key(key.KEK); {
+		err := validateBase64Key(key.KEK)
+		if key.KEK == "" && strings.HasPrefix(key.ID, kmsPrefix) {
+			if traceKeyIDs[key.ID] {
+				errs = append(errs, fmt.Errorf("%s: entry %d is there twice", envTraceOtherKeys, i+1))
+			}
+			traceKeyIDs[key.ID] = true
+			continue
+		}
+		switch {
 		case key.ID == "":
 			errs = append(errs, fmt.Errorf("%s: entry %d must look like ID=key", envTraceOtherKeys, i+1))
 		case err != nil:
@@ -401,8 +424,8 @@ func (c Config) Validate() error {
 		if c.JWTPrivateKey == "" {
 			errs = append(errs, fmt.Errorf("%s is required in %s", envJWTPrivateKey, c.Environment))
 		}
-		if c.TraceKEK == "" {
-			errs = append(errs, fmt.Errorf("%s is required in %s", envTraceKEK, c.Environment))
+		if c.TraceKEK == "" && c.TraceKMSKey == "" {
+			errs = append(errs, fmt.Errorf("%s or %s is required in %s", envTraceKEK, envTraceKMSKey, c.Environment))
 		}
 		if c.Approvers == "" {
 			errs = append(errs, fmt.Errorf("%s is required in %s", envApprovers, c.Environment))

@@ -22,8 +22,7 @@ const sessionsUsage = `Usage: mcp-gateway sessions [options]
 
 Lists the active sessions of agents. With -end, it ends them immediately: their
 next request gets 401, and somebody has to approve the agent again. It needs
-GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK, and GATEWAY_TRACE_KEY_ID if the
-gateway uses it.
+GATEWAY_DATABASE_URL and the settings of the audit key, GATEWAY_TRACE_*.
 
 Options:
 `

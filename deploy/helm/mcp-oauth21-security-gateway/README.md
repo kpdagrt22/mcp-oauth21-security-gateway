@@ -43,6 +43,7 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 - **Try the policy first:** with `--set env.GATEWAY_TRIAL_MODE=true`, nothing is blocked, and the audit trail shows what would be. See [Trial mode](../../../docs/reference.md#trial-mode).
 - **Block tools that change:** add `--set-file approvedTools=tools.json`. [Approved tools](../../../docs/reference.md#approved-tools) explains how to create the file. To compare it with the MCP server later, run `/app/gateway tools` in a pod.
 - **Changed secrets** need a restart: `kubectl -n mcp-gateway rollout restart deployment`.
+- **The audit key in AWS KMS:** `--set env.GATEWAY_TRACE_KMS_KEY=<ARN>` instead of `GATEWAY_TRACE_KEK` in the Secret. The gateway then needs a role: with EKS Pod Identity, for the service account of the gateway, and with IRSA, in `serviceAccountAnnotations`. See [the permissions](../../../docs/reference.md#the-audit-key-in-aws-kms).
 - **New keys** need three changes, so that no session ends: [Replace the keys](../../../docs/reference.md#replace-the-keys).
 - **Read the audit trail** with `kubectl -n mcp-gateway exec deployment/gateway-mcp-oauth21-security-gateway -- /app/gateway audit -since 24h`. See [the options](../../../docs/reference.md#read-the-audit-trail).
 - **An agent does something wrong?** The [runbook](../../../docs/runbook.md) has the commands to stop it.

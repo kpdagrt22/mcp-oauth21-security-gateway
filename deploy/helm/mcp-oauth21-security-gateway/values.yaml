@@ -34,6 +34,10 @@ externalSecret:
     GATEWAY_TRACE_KEK: ""
     GATEWAY_APPROVERS: ""
 
+# For IAM roles for service accounts, eks.amazonaws.com/role-arn. EKS Pod Identity
+# needs nothing here.
+serviceAccountAnnotations: {}
+
 # Any other setting from docs/reference.md
 env:
   GATEWAY_ENV: production
