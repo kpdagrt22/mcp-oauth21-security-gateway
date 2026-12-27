@@ -26,8 +26,20 @@ clients: []
 #  - client_id: https://claude.ai/oauth/claude-code-client-metadata
 #    agent: support-triage
 
+# Lets your identity provider decide who may use which agent, without an approval.
+# It has only hashes, so it does not need a Secret. See "Company access" in docs/reference.md
+companyAccess: {}
+#  issuer: https://login.example.com
+#  clients:
+#    - client_id: editor
+#      secrets_sha256: []  # from: mcp-gateway -new-client-secret
+#  people:
+#    - group: support
+#      agent: support-triage
+
 # The Secret with GATEWAY_DATABASE_URL, GATEWAY_JWT_PRIVATE_KEY, GATEWAY_TRACE_KEK
 # and GATEWAY_APPROVERS, and with a company login GATEWAY_OIDC_CLIENT_SECRET.
+# GATEWAY_APPROVERS can be missing if you use companyAccess.
 # Create it yourself, or let External Secrets do it.
 secretName: gateway-secrets
 externalSecret:
@@ -104,7 +116,7 @@ networkPolicy:
   clients: []
   metrics: []
   # Rules for the database, the MCP server and, if used, the trace collector, the
-  # company login and the websites of the clients above
+  # company login, the issuer of the company access and the websites of the clients above
   egress: []
 
 # Needs the Prometheus Operator

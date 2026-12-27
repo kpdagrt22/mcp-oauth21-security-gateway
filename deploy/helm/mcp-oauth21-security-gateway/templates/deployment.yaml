@@ -78,6 +78,10 @@ spec:
             - name: GATEWAY_CLIENTS
               value: {{ toJson . | quote }}
             {{- end }}
+            {{- with .Values.companyAccess }}
+            - name: GATEWAY_COMPANY_ACCESS
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
               value: {{ $value | quote }}

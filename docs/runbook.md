@@ -19,9 +19,10 @@ End all sessions of the agent:
 mcp-gateway sessions -end -agent support-triage -reason "unexpected refunds"
 ```
 
-Its next request gets `401`, also with a token that is still valid. It cannot come back until somebody approves it again.
+Its next request gets `401`, also with a token that is still valid. It cannot come back until somebody approves it again, except with [company access](reference.md#company-access).
 
 - **Only one session:** `-end -session <ID>`. **Every agent:** `-end -all`.
+- **`(company access)` after a name:** nobody approved this session, so the client comes back by itself. [Take the access away](reference.md#keep-somebody-out) at your identity provider first.
 - **Nobody should approve it for now:** take the client off [`GATEWAY_CLIENTS`](reference.md#clients) and restart the gateway, or disable it in the database if it has a row there.
 
   ```sql

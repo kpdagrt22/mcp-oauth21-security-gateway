@@ -354,12 +354,12 @@ func TestOAuthDiscoveryAndAuthorizeContract(t *testing.T) {
 		t.Errorf("code_challenge_methods_supported.items.const = %v, want S256", challengeMethods["const"])
 	}
 	grantTypes := nestedSchema(t, schemaProperty(t, metadata, "grant_types_supported"), "items")
-	if got := strings.Join(requireStringList(t, grantTypes, "enum"), ","); got != "authorization_code,refresh_token" {
-		t.Errorf("grant_types_supported.items.enum = %q, want only authorization_code,refresh_token", got)
+	if got := strings.Join(requireStringList(t, grantTypes, "enum"), ","); got != "authorization_code,refresh_token,urn:ietf:params:oauth:grant-type:jwt-bearer" {
+		t.Errorf("grant_types_supported.items.enum = %q, want only authorization_code, refresh_token and jwt-bearer", got)
 	}
 	authMethods := nestedSchema(t, schemaProperty(t, metadata, "token_endpoint_auth_methods_supported"), "items")
-	if authMethods["const"] != "none" {
-		t.Errorf("token_endpoint_auth_methods_supported.items.const = %v, want none", authMethods["const"])
+	if got := strings.Join(requireStringList(t, authMethods, "enum"), ","); got != "none,client_secret_basic,client_secret_post,private_key_jwt" {
+		t.Errorf("token_endpoint_auth_methods_supported.items.enum = %q", got)
 	}
 	requireProblemResponse(t, discovery, "500")
 
@@ -455,9 +455,10 @@ func TestOAuthTokenAndRevocationContract(t *testing.T) {
 	wantRefs := map[string]bool{
 		"#/components/schemas/AuthorizationCodeGrant": true,
 		"#/components/schemas/RefreshTokenGrant":      true,
+		"#/components/schemas/CompanyAccessGrant":     true,
 	}
 	if len(grantRefs) != len(wantRefs) {
-		t.Fatalf("token grant oneOf = %v, want authorization_code and refresh_token grants", grantRefs)
+		t.Fatalf("token grant oneOf = %v, want authorization_code, refresh_token and company access grants", grantRefs)
 	}
 	for _, ref := range grantRefs {
 		if !wantRefs[ref] {
@@ -493,11 +494,20 @@ func TestOAuthTokenAndRevocationContract(t *testing.T) {
 		t.Errorf("RefreshTokenGrant.grant_type.const = %v, want refresh_token", got)
 	}
 
+	companyGrant := doc.Components.Schemas["CompanyAccessGrant"]
+	if companyGrant == nil {
+		t.Fatal("CompanyAccessGrant schema is missing")
+	}
+	requireContainsAll(t, "CompanyAccessGrant.required", requireStringList(t, companyGrant, "required"), "grant_type", "assertion")
+	if got := schemaProperty(t, companyGrant, "grant_type")["const"]; got != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+		t.Errorf("CompanyAccessGrant.grant_type.const = %v, want jwt-bearer", got)
+	}
+
 	tokenResponse := requireResponseSchema(t, token, "200", "application/json")
 	tokenResponseSchema := requireSchemaRef(t, doc, tokenResponse, "#/components/schemas/TokenResponse")
 	requireContainsAll(t, "TokenResponse.required",
 		requireStringList(t, tokenResponseSchema, "required"),
-		"access_token", "token_type", "expires_in", "refresh_token", "scope",
+		"access_token", "token_type", "expires_in", "scope", // company access has no refresh_token
 	)
 	if got := schemaProperty(t, tokenResponseSchema, "token_type")["const"]; got != "Bearer" {
 		t.Errorf("TokenResponse.token_type.const = %v, want Bearer", got)
@@ -506,6 +516,7 @@ func TestOAuthTokenAndRevocationContract(t *testing.T) {
 	requireProblemResponse(t, token, "401")
 	requireProblemResponse(t, token, "429")
 	requireProblemResponse(t, token, "500")
+	requireProblemResponse(t, token, "503")
 
 	revoke := requireOperation(t, doc, "/oauth/revoke", "post")
 	if revoke.RequestBody == nil || !revoke.RequestBody.Required {

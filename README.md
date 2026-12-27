@@ -66,7 +66,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 
 ## What it does
 
-- **A person approves each agent.** Nobody gets a token until a listed approver signs in and approves that agent, with their [company login](docs/reference.md#company-login) (OpenID Connect) or a password.
+- **A person approves each agent.** Nobody gets a token until a listed approver signs in and approves that agent, with their [company login](docs/reference.md#company-login) (OpenID Connect) or a password. Or let your identity provider decide who may use which agent, with [company access](docs/reference.md#company-access) (Enterprise-Managed Authorization).
 - **Tokens bound to one agent and one server.** OAuth 2.1 with PKCE `S256`, RFC 8707 audience checks and Ed25519-signed JWTs that expire after 15 minutes.
 - **Stolen refresh tokens stop working.** Every refresh rotates the token. Reusing an old one revokes the whole session, including access tokens already issued.
 - **An emergency stop.** [One command](docs/runbook.md) ends the sessions of an agent at once, including access tokens already issued.

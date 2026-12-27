@@ -73,6 +73,7 @@ For a view by risk, with the gaps, see [The gateway and the OWASP MCP Top 10](ow
 | --- | --- | --- |
 | Token requested by someone who only knows a `client_id` | A listed approver must sign in and approve the agent; same answer for every failed sign-in; attempts limited per username; approval audited before the code is issued | `internal/oauth/approvers.go`, `internal/oauth/consent_test.go` |
 | Company login: forged, replayed or foreign ID token; sign-in or approval forced from another website | Signature, issuer, audience, expiry and nonce checked; PKCE and state; the encrypted state is bound to the browser by a cookie; a code is issued only for the encrypted ticket on the page that the signed-in person sees | `internal/oauth/company.go`, `internal/oauth/company_test.go`, `internal/oauth/keycloak_test.go` |
+| Company access: forged, foreign or stolen statement about a person | Signature with the published keys of one trusted provider, only ES256 and RS256; type, issuer, tenant, audience, client, lifetime and MCP server checked; works once across all gateways; the client must prove who it is with a secret or a key; no refresh token, so the provider decides again after a few minutes | `internal/oauth/company_access.go`, `internal/oauth/company_access_test.go`, `internal/oauth/client_auth_test.go`, `cmd/gateway/company_access_test.go` |
 | Clickjacking or script injection on the approval page | `frame-ancestors 'none'`, no scripts allowed, escaped template, `303` so the browser drops the password | `internal/oauth/consent.go` |
 | Stolen authorization code or token replay | Single-use codes stored only as SHA-256 hashes; replay revokes the issued family and audits `oauth.auth_code.replay` | `internal/oauth/service.go`, `internal/oauth/service_test.go` |
 | PKCE downgrade / public client interception | Only `S256` accepted; 43-char challenge; constant-time verifier check; `plain`/missing PKCE rejected | `internal/oauth/pkce.go`, `internal/oauth/pkce_test.go` |
@@ -141,6 +142,30 @@ sequenceDiagram
     GW-->>Agent: 400 invalid_grant (family + access JWT invalid)
 ```
 
+With [company access](reference.md#company-access), there is no approval page and no refresh token:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Person
+    participant Client
+    participant IdP as Identity provider
+    participant GW as Gateway
+    participant DB as PostgreSQL
+    Person->>Client: Signs in at the company, once
+    Client->>IdP: Asks for a statement for this gateway
+    IdP->>IdP: May this person use the gateway with this client?
+    IdP-->>Client: ID-JAG, valid for a few minutes
+    Client->>GW: POST /oauth/token (assertion, and its secret or client_assertion)
+    GW->>GW: Verify the client, the signature and every claim
+    GW->>GW: First matching entry in "people" -> agent of the policy
+    GW->>DB: Remember the statement, so that it works once
+    GW->>DB: Session and audit oauth.company_access.granted (person, client, agent)
+    GW-->>Client: access_token
+    Client->>GW: POST /mcp (Bearer JWT), as above
+    Note over Client,GW: When the token expires, the client needs a new statement
+```
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -182,4 +207,7 @@ sequenceDiagram
 - [ADR-007: Approved Tool Definitions](adr/ADR-007-approved-tool-definitions.md)
 - [ADR-008: Numbered Audit Records](adr/ADR-008-numbered-audit-records.md)
 - [ADR-009: Archive of Old Audit Records](adr/ADR-009-archive-of-old-audit-records.md)
+- [ADR-010: Audit Key in AWS KMS](adr/ADR-010-audit-key-in-aws-kms.md)
+- [ADR-011: Several MCP Servers Behind One Gateway](adr/ADR-011-several-mcp-servers.md)
+- [ADR-012: Company Access Without an Approval](adr/ADR-012-company-access.md)
 - [ADR template](adr/000-template.md)

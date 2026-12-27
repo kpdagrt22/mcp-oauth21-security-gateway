@@ -93,7 +93,6 @@ paths:
           schema:
             type: string
             minLength: 1
-            maxLength: 128
         - name: redirect_uri
           in: query
           required: true
@@ -323,13 +322,16 @@ paths:
     post:
       tags: [OAuth]
       operationId: issueToken
-      summary: Exchange an authorization code or rotating refresh token for tokens
+      summary: Exchange an authorization code, a refresh token or a statement of the identity provider for tokens
       description: |
-        Supports only the authorization_code and refresh_token grants. The
-        authorization-code grant requires the PKCE code_verifier matching the
+        The authorization-code grant requires the PKCE code_verifier matching the
         code_challenge sent to /oauth/authorize. The refresh-token grant rotates
         the refresh token on every successful use; replay of an already-used
         refresh token invalidates the token family.
+
+        With GATEWAY_COMPANY_ACCESS, clients can also exchange a statement that
+        the company's identity provider signed about a person (ID-JAG). There is
+        no refresh token for it. The client gets a new statement instead.
       requestBody:
         required: true
         content:
@@ -338,14 +340,16 @@ paths:
               oneOf:
                 - $ref: '#/components/schemas/AuthorizationCodeGrant'
                 - $ref: '#/components/schemas/RefreshTokenGrant'
+                - $ref: '#/components/schemas/CompanyAccessGrant'
               discriminator:
                 propertyName: grant_type
                 mapping:
                   authorization_code: '#/components/schemas/AuthorizationCodeGrant'
                   refresh_token: '#/components/schemas/RefreshTokenGrant'
+                  urn:ietf:params:oauth:grant-type:jwt-bearer: '#/components/schemas/CompanyAccessGrant'
       responses:
         '200':
-          description: New access token and rotated refresh token.
+          description: New access token and, except for company access, a rotated refresh token.
           headers:
             Cache-Control:
               description: Prevents caching of token responses.
@@ -368,7 +372,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '401':
-          description: Client authentication failed for a confidential client.
+          description: The client did not prove who it is, or its secret or assertion is wrong.
           headers:
             WWW-Authenticate:
               description: Authentication challenge.
@@ -392,6 +396,18 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '500':
           description: Unexpected server error.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The gateway cannot load the keys of the identity provider or of the client right now.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/problem+json:
               schema:
@@ -422,7 +438,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '401':
-          description: Client authentication failed for a confidential client.
+          description: The client did not prove who it is, or its secret or assertion is wrong.
           headers:
             WWW-Authenticate:
               description: Authentication challenge.
@@ -722,6 +738,9 @@ components:
         error:
           type: string
           description: Optional machine-readable error code extension (OAuth error codes and gateway policy/auth codes).
+        error_description:
+          type: string
+          description: The same text as detail, under the name that OAuth clients show. Only for OAuth errors.
       additionalProperties: true
     AuthorizeRequest:
       type: object
@@ -741,7 +760,6 @@ components:
         client_id:
           type: string
           minLength: 1
-          maxLength: 128
         redirect_uri:
           type: string
           format: uri
@@ -859,8 +877,14 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [authorization_code, refresh_token]
-          description: Only authorization-code and rotating refresh-token grants are supported.
+            enum: [authorization_code, refresh_token, 'urn:ietf:params:oauth:grant-type:jwt-bearer']
+          description: The jwt-bearer grant is there only if GATEWAY_COMPANY_ACCESS is set.
+        authorization_grant_profiles_supported:
+          type: array
+          items:
+            type: string
+            const: urn:ietf:params:oauth:grant-profile:id-jag
+          description: Present if GATEWAY_COMPANY_ACCESS is set. The jwt-bearer grant accepts only this kind of statement.
         code_challenge_methods_supported:
           type: array
           minItems: 1
@@ -875,15 +899,21 @@ components:
           description: Authorization responses contain the iss parameter (RFC 9207).
         client_id_metadata_document_supported:
           type: boolean
-          description: Present and true if GATEWAY_CLIENTS lists clients. Only those may use the address of their metadata document as client_id.
+          description: Present and true if GATEWAY_CLIENTS or GATEWAY_COMPANY_ACCESS lists such clients. Only those may use the address of their metadata document as client_id.
         token_endpoint_auth_methods_supported:
           type: array
           minItems: 1
           uniqueItems: true
           items:
             type: string
-            const: none
-          description: Agent clients are public clients that identify themselves with client_id and prove possession through PKCE.
+            enum: [none, client_secret_basic, client_secret_post, private_key_jwt]
+          description: Usually only none, because agent clients identify themselves with client_id and prove possession through PKCE. The others are for the clients in GATEWAY_COMPANY_ACCESS.
+        token_endpoint_auth_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+            enum: [ES256, RS256]
+          description: Present with private_key_jwt.
       additionalProperties: true
     AuthorizationCodeGrant:
       type: object
@@ -900,7 +930,6 @@ components:
         client_id:
           type: string
           minLength: 1
-          maxLength: 128
           description: Public OAuth client identifier.
         redirect_uri:
           type: string
@@ -916,6 +945,17 @@ components:
           type: string
           format: uri
           description: RFC 8707 resource indicator matching the authorization request.
+        client_secret:
+          type: string
+          minLength: 1
+          description: Required if GATEWAY_COMPANY_ACCESS has a secret for this client. It can also be in the Authorization header (HTTP Basic).
+        client_assertion:
+          type: string
+          minLength: 1
+          description: A JWT that the client signed (RFC 7523). Required if the document of the client says private_key_jwt.
+        client_assertion_type:
+          type: string
+          const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
       additionalProperties: false
     RefreshTokenGrant:
       type: object
@@ -932,7 +972,6 @@ components:
         client_id:
           type: string
           minLength: 1
-          maxLength: 128
           description: Public OAuth client identifier bound to the refresh-token family.
         scope:
           type: string
@@ -942,11 +981,60 @@ components:
           type: string
           format: uri
           description: Optional RFC 8707 resource indicator constrained to the original grant.
+        client_secret:
+          type: string
+          minLength: 1
+          description: Required if GATEWAY_COMPANY_ACCESS has a secret for this client. It can also be in the Authorization header (HTTP Basic).
+        client_assertion:
+          type: string
+          minLength: 1
+          description: A JWT that the client signed (RFC 7523). Required if the document of the client says private_key_jwt.
+        client_assertion_type:
+          type: string
+          const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+      additionalProperties: false
+    CompanyAccessGrant:
+      type: object
+      description: |
+        Exchange of an Identity Assertion JWT Authorization Grant. The client
+        has to prove who it is, with client_secret, client_assertion or HTTP Basic.
+      required: [grant_type, assertion]
+      properties:
+        grant_type:
+          type: string
+          const: urn:ietf:params:oauth:grant-type:jwt-bearer
+        assertion:
+          type: string
+          minLength: 1
+          description: The statement of the identity provider. It works once.
+        client_id:
+          type: string
+          minLength: 1
+          description: Required, unless it is in client_assertion or in the Authorization header.
+        resource:
+          type: string
+          format: uri
+          description: The MCP server. Required if the statement is for several.
+        scope:
+          type: string
+          maxLength: 1024
+          description: Optional subset of the scopes that the agent and the statement have in common.
+        client_secret:
+          type: string
+          minLength: 1
+          description: Required if GATEWAY_COMPANY_ACCESS has a secret for this client. It can also be in the Authorization header (HTTP Basic).
+        client_assertion:
+          type: string
+          minLength: 1
+          description: A JWT that the client signed (RFC 7523). Required if the document of the client says private_key_jwt.
+        client_assertion_type:
+          type: string
+          const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
       additionalProperties: false
     TokenResponse:
       type: object
-      description: OAuth 2.1 token response with a rotated refresh token.
-      required: [access_token, token_type, expires_in, refresh_token, scope]
+      description: OAuth 2.1 token response.
+      required: [access_token, token_type, expires_in, scope]
       properties:
         access_token:
           type: string
@@ -962,7 +1050,7 @@ components:
         refresh_token:
           type: string
           minLength: 1
-          description: New single-use refresh token; supersedes the previous refresh token in the family.
+          description: New single-use refresh token; supersedes the previous refresh token in the family. Missing with company access.
         scope:
           type: string
           minLength: 1
@@ -984,8 +1072,18 @@ components:
         client_id:
           type: string
           minLength: 1
-          maxLength: 128
           description: Public OAuth client identifier bound to the token.
+        client_secret:
+          type: string
+          minLength: 1
+          description: Required if GATEWAY_COMPANY_ACCESS has a secret for this client. It can also be in the Authorization header (HTTP Basic).
+        client_assertion:
+          type: string
+          minLength: 1
+          description: A JWT that the client signed (RFC 7523). Required if the document of the client says private_key_jwt.
+        client_assertion_type:
+          type: string
+          const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
       additionalProperties: false
     JsonRpcId:
       description: JSON-RPC request identifier supplied by the caller.

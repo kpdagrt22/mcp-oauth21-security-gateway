@@ -7,9 +7,9 @@ Checked on 23 December 2026 against each project's own documentation. Something 
 ## Use something else if
 
 - **You need it in production now.** This is a lab project with one maintainer, and nobody outside has reviewed it.
-- **You want one address for all your MCP servers,** with their tools in one list. Here [each server has its own address](reference.md#several-mcp-servers), and somebody approves an agent for each one.
+- **You want one address for all your MCP servers,** with their tools in one list. Here [each server has its own address](reference.md#several-mcp-servers), and without [company access](reference.md#company-access), somebody approves an agent for each one.
 - **You need prompts, resources or stdio servers.** Only tools over HTTP pass through.
-- **Your identity provider should decide who may use which server.** Here it signs in the people who approve agents, but a person still approves each client.
+- **You have several identity providers,** or one that does not support Enterprise-Managed Authorization, and it should decide who may use which server. Here, [one provider](reference.md#company-access) that supports it can decide. With any other one, a person approves each client.
 
 ## Consider this one if
 
@@ -24,7 +24,7 @@ Checked on 23 December 2026 against each project's own documentation. Something 
 | --- | --- | --- | --- | --- | --- |
 | **Best for** | A few MCP servers, learning, small setups | MCP, agent and model traffic in one proxy | Teams already on Envoy Gateway | Many servers, with a registry and admin UI | Organizations with many servers and an identity provider |
 | **Scope** | Tools of the servers in a file | Many servers, models, agents | Many servers, models | Many servers, agents, REST and gRPC | Many servers, agents, skills |
-| **Sign-in** | Built in: company login or passwords | [Checks tokens from your authorization server](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz.md) | [Checks tokens from your authorization server](https://aigateway.envoyproxy.io/docs/capabilities/mcp/) | [Own accounts, or single sign-on](https://ibm.github.io/mcp-context-forge/manage/sso/) | [Your identity provider](https://github.com/agentic-community/mcp-gateway-registry#readme) |
+| **Sign-in** | Built in: company login or passwords, or your identity provider decides | [Checks tokens from your authorization server](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz.md) | [Checks tokens from your authorization server](https://aigateway.envoyproxy.io/docs/capabilities/mcp/) | [Own accounts, or single sign-on](https://ibm.github.io/mcp-context-forge/manage/sso/) | [Your identity provider](https://github.com/agentic-community/mcp-gateway-registry#readme) |
 | **Rules on tool arguments** | Yes, JSON policy | [Yes, CEL guardrails](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz.md) | [Yes, CEL](https://aigateway.envoyproxy.io/docs/capabilities/mcp/) | [Through plugins](https://ibm.github.io/mcp-context-forge/architecture/security-features/) | [Documented per server, method and tool](https://github.com/agentic-community/mcp-gateway-registry/blob/main/docs/scopes.md) |
 | **Written in** | Go | Rust | Go | Python | Python |
 

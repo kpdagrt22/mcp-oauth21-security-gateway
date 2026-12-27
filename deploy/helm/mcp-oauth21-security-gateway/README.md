@@ -60,6 +60,7 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 - **An agent does something wrong?** The [runbook](../../../docs/runbook.md) has the commands to stop it.
 - **Metrics** have their own Service, so that they are not public when the gateway is. For Prometheus, set `serviceMonitor.enabled=true`.
 - **Company login:** put `GATEWAY_OIDC_ISSUER` and `GATEWAY_OIDC_CLIENT_ID` into `env`, and `GATEWAY_OIDC_CLIENT_SECRET` into the Secret. With a network policy, also allow the way to your identity provider. See [Company login](../../../docs/reference.md#company-login).
+- **Company access:** with `companyAccess`, your identity provider decides who may use which agent, and nobody approves anything in the browser. With a network policy, also allow the way to the provider. See [Company access](../../../docs/reference.md#company-access).
 - **External Secrets** can fill the Secret instead of step 1, see `externalSecret`.
 
 ## Network policy

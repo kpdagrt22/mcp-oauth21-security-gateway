@@ -55,8 +55,9 @@
 | `GATEWAY_JWT_OTHER_KEYS` | `""` | More signing keys, separated by commas. The gateway accepts their tokens, but does not sign with them. See [Replace the keys](#replace-the-keys). |
 | `GATEWAY_TRACE_KEK` | `""` | Unpadded base64url 32-byte AES-256 KEK; staging/production require it or `GATEWAY_TRACE_KMS_KEY` |
 | `GATEWAY_TRACE_KMS_KEY` | `""` | ARN of a key in AWS KMS, instead of `GATEWAY_TRACE_KEK`. See [The audit key in AWS KMS](#the-audit-key-in-aws-kms). |
-| `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers); required in staging/production. Empty refuses every request. |
+| `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers). Empty refuses every request. Staging/production require it or `GATEWAY_COMPANY_ACCESS`. |
 | `GATEWAY_CLIENTS` | `""` | JSON array of the clients that may connect without a row in the database, see [Clients](#clients) |
+| `GATEWAY_COMPANY_ACCESS` | `""` | JSON object that lets your identity provider decide who may use which agent, without an approval. See [Company access](#company-access). |
 | `GATEWAY_OIDC_ISSUER` | `""` | Turns on the [company login](#company-login): the issuer URL of the identity provider, exactly as the provider writes it |
 | `GATEWAY_OIDC_CLIENT_ID` | `""` | Client ID of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
 | `GATEWAY_OIDC_CLIENT_SECRET` | `""` | Client secret of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
@@ -180,7 +181,7 @@ Not covered: a tool that was harmful from the start, a server that keeps the def
 
 ### Sessions
 
-An agent has a session from its approval until its refresh token expires, 30 days after the last use by default. This command shows who is connected:
+An agent has a session from its approval until its refresh token expires, 30 days after the last use by default. With [company access](#company-access), it lasts as long as the access token. This command shows who is connected:
 
 ```sh
 mcp-gateway sessions
@@ -195,6 +196,7 @@ mcp-gateway sessions -end -agent support-triage -reason "unexpected refunds"
 ```
 
 - It also cancels approvals of this agent or client that were not used yet.
+- With [company access](#company-access), the client gets a new session with its next request. [Take the access away](#keep-somebody-out) first.
 - To end every session, use `-end -all`.
 - If nothing matches, it exits with status 1, so that you notice a typing mistake.
 - The audit trail gets an `oauth.session.ended` record per session, with the text from `-reason`. The log line for it goes to the output of the command, not to the log of the gateway. The record cannot say who ran the command. In Kubernetes, the audit log of the cluster can.
@@ -485,6 +487,84 @@ mcp-gateway -hash-password
 Type the password when asked, then copy the printed line into `password_hash`. The bcrypt cost must be between 10 and 14. In a Compose file, write every `$` as `$$`.
 
 Use a long random password: there is no MFA. Sign-in attempts are limited to 10 per username, then one every 10 seconds.
+
+### Company access
+
+With [approvers](#approvers), somebody approves each client in the browser. With company access, nobody approves anything at the gateway: your identity provider decides who may use it, and a list in the settings decides which agent each person gets. People sign in once at their editor or assistant, and all MCP servers of the company work.
+
+MCP calls this [Enterprise-Managed Authorization](https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization), and some providers "Cross App Access". Both the provider and the client need support for it, which is still new. [Connect an MCP client](connect-a-client.md#without-an-approval) has a complete example.
+
+How it works: the client asks the provider for a signed statement (ID-JAG), "this is Carol, she uses this client, for this gateway". It brings the statement to `/oauth/token` and gets an access token of the gateway for 15 minutes. After that, it needs a new statement. So whoever loses the access at the provider loses it at the gateway a few minutes later, and there is no list of people to keep up to date.
+
+```json
+{
+  "issuer": "https://login.example.com",
+  "clients": [
+    { "client_id": "editor", "secrets_sha256": ["5f7a...the hash from the next command"] },
+    { "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata/confidential_client" }
+  ],
+  "people": [
+    { "group": "support-leads", "agent": "support-lead" },
+    { "group": "support", "client_id": "editor", "agent": "support-triage" },
+    { "email": "carol@example.com", "agent": "support-triage" }
+  ]
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `issuer` | The provider, exactly as it writes itself in `iss`. The gateway trusts one. |
+| `clients` | The clients that may bring statements. **Each one has to prove who it is,** so that a stolen statement is useless without it. |
+| `clients[].secrets_sha256` | For a client with a secret. `mcp-gateway -new-client-secret` prints a new secret for the client and its hash for this list. To replace a secret, list both hashes for a while. |
+| `clients[].client_id` without a secret | The address of a document that says `private_key_jwt`. The client signs each request with its own key, and there is no secret to keep. |
+| `people` | The first entry that fits a person decides. Each one has `group`, `email` or `"everyone": true`, and an `agent` from the policy. With `client_id`, it only counts for this client. If you have [several MCP servers](#several-mcp-servers), entries with an agent that the server's policy does not have are skipped. |
+| `groups_claim` | Where the statement lists the groups. Default: `groups` |
+| `tenant` | For a provider with one issuer for all its customers: your tenant. The statement must have the same `tenant`. |
+
+`"everyone": true` means everyone for whom the provider signs a statement, so decide there who that is.
+
+**What the gateway checks,** before anything else counts: the signature with the published keys of the provider (ES256 or RS256), the type of the statement, the issuer and the tenant, that it is for this gateway (`aud` is `GATEWAY_OAUTH_ISSUER`) and for the client that brings it, that it is valid now and for an hour at most, that it is for one of its MCP servers, and that nobody used it before. The clocks may differ by a minute. An `email` does not count if the statement says `"email_verified": false`.
+
+- **Scopes** are those of the agent. If the statement or the request has a `scope`, only the ones in both count.
+- **Without a `resource` in the statement,** the gateway accepts it only if it has a single MCP server.
+- **Approvals still work** next to it, for clients that cannot do this. Leave `GATEWAY_APPROVERS` empty if you do not want them.
+- **Claude reads what the gateway supports.** As soon as a client without a secret is in `clients`, it uses the address in the example also for approvals. If you want both, list it in `GATEWAY_CLIENTS` too.
+- **In staging and production,** the provider and the gateway both need `https`.
+- **The gateway loads the keys** of the provider from `/.well-known/openid-configuration` or `/.well-known/oauth-authorization-server`, so it needs the way there, and to the websites of the clients without a secret. It keeps the keys, and if the provider cannot be reached, the last ones still count. Without any keys, the answer is `503`.
+
+#### Who did what
+
+Each access has a record that names the person, and the session ID connects it with their calls:
+
+```sh
+mcp-gateway audit -type oauth.company_access.granted -since 24h
+```
+
+`approver` is the email or name, `approver_subject` the permanent ID at the provider, and `statement_id` the `jti` of the statement, to find the same event in the log of the provider. `oauth.company_access.refused` has the reason. The gateway writes it only for clients that proved who they are.
+
+[`mcp-gateway sessions`](#sessions) shows these sessions with `(company access)` after the name.
+
+#### Keep somebody out
+
+1. Take the access away at the provider. The client gets no new statement, and the last access token ends within 15 minutes (`GATEWAY_ACCESS_TOKEN_TTL`).
+2. For now: `mcp-gateway sessions -end -session <ID>` ends it at once. **Alone, it does not help:** the client brings a new statement and gets a new session.
+
+If you cannot change the provider, take the person's group or the client out of `GATEWAY_COMPANY_ACCESS` and restart the gateway.
+
+#### If it does not work
+
+The client gets the reason in `error_description`, and the audit trail has it too, except for clients that did not prove who they are.
+
+| Answer | Cause |
+| --- | --- |
+| `invalid_client` | The secret is wrong, or the client did not send one. Compare the hash: `printf %s "$SECRET" \| sha256sum`. For a client with a key, the text says what is wrong with its assertion. |
+| `unauthorized_client` | The client proved who it is, but is not in `clients`. |
+| `invalid_grant`, "it is from …" | `issuer` differs from `iss`, often by a `/` at the end. |
+| `invalid_grant`, "its audience is …" | The provider made the statement for another address than `GATEWAY_OAUTH_ISSUER`. |
+| `invalid_grant`, "it is for the client …" | The provider does not know which `client_id` the client has at the gateway. |
+| `access_denied` | The statement is fine, but no entry in `people` fits. Often the provider leaves the groups out. |
+| `temporarily_unavailable`, with `503` | The gateway cannot reach the provider or the website of the client. Its log has the reason. |
+| `unsupported_grant_type` | `GATEWAY_COMPANY_ACCESS` is empty. |
 
 ### Replace the keys
 

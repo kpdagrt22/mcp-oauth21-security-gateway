@@ -1,5 +1,13 @@
 # The parts of the chart that the test cluster does not have the software for.
 # scripts/test-chart.sh only checks them against their schemas.
+companyAccess:
+  issuer: https://login.example.com
+  clients:
+    - client_id: editor
+      secrets_sha256: ["0000000000000000000000000000000000000000000000000000000000000000"]
+  people:
+    - group: support
+      agent: support-triage
 serviceAccountAnnotations:
   eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/gateway
 externalSecret:

@@ -131,6 +131,7 @@ Here, a text that the agent reads turns it against its user. This is prompt inje
 | Without a valid token there is no access. The gateway checks the token and its session with every request | [`TestMCPAuthenticationRequired`](../internal/server/mcp_test.go), [`TestAuthenticatorRejectsInvalidTokens`](../internal/policy/middleware_test.go) |
 | An agent gets access only after a person has signed in and approved it | [`TestAuthorizePostRejectsMissingOrWrongSignIn`](../internal/oauth/consent_test.go) |
 | That person can use the company login. Forged and foreign logins are refused | [`TestKeycloakSignIn`](../internal/oauth/keycloak_test.go), [`TestCompanySignInRefusesIdentity`](../internal/oauth/company_test.go) |
+| Instead of an approval, the company's identity provider can decide. Forged, foreign and used statements are refused, and so is a client that does not prove who it is | [`TestCompanyAccessChecksTheStatement`](../internal/oauth/company_access_test.go), [`TestStatementWorksOnlyOnce`](../internal/oauth/company_access_test.go), [`TestClientAssertionIsChecked`](../internal/oauth/client_auth_test.go) |
 | Guessing passwords is limited | [`TestApproversLimitAttemptsPerUsername`](../internal/oauth/approvers_test.go) |
 | An intercepted authorization code is useless without its secret (PKCE), and works only once | [`TestAuthorizationCodeExchangeFailures`](../internal/oauth/service_test.go), [`TestAuthorizationCodeReplayRevokesIssuedFamily`](../internal/oauth/service_test.go) |
 | The policy decides about each call, not once per session | [`TestAuthorizeExamplePolicy`](../internal/policy/policy_test.go) |
@@ -139,7 +140,7 @@ Here, a text that the agent reads turns it against its user. This is prompt inje
 
 - **A stolen access token works until it expires,** by default 15 minutes at most, or until you end the session. It is not tied to a device (no mTLS or DPoP).
 - The gateway does not sign in to the MCP server. If the server wants a token, you need a [small proxy](../examples/github/compose.yaml) that adds it.
-- The records name the agent and the person who approved it, not the person who typed the prompt.
+- With an approval, the records name the agent and the person who approved it, not the person who typed the prompt. With [company access](reference.md#company-access), they name the person who signed in to the client.
 
 ## MCP08: Lack of audit and telemetry
 
@@ -157,8 +158,8 @@ Here, a text that the agent reads turns it against its user. This is prompt inje
 
 - **Only calls, not reasons.** The gateway does not see the prompt or what the model thought.
 - No alerts, and no idea of what is normal. The guide has [alerts to start with](first-two-weeks.md#7-connect-your-siem) for your SIEM.
-- If the database fails in the middle of a call, the agent gets an error, but the MCP server may already have done the work. The record is then missing, and the log has an error with `failed to persist audit event`. ([#71](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/71))
-- No limits for how long records are kept ([#48](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/48))
+- If the database fails in the middle of a call, the agent gets an error, but the MCP server may already have done the work. The record is then missing, but [the log has a line about it](reference.md#if-the-database-fails).
+- Nothing deletes old records by itself. You decide when to [move them to an archive](reference.md#keep-old-records-somewhere-else).
 
 ## MCP09: Shadow MCP servers
 

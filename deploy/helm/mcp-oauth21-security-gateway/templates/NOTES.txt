@@ -11,7 +11,7 @@ missing or wrong settings and says which:
 
   kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "gateway.fullname" . }}
 
-{{ if .Values.clients -}}
+{{ if or .Values.clients .Values.companyAccess -}}
 Next, connect a client:
 {{- else -}}
 Next, set "clients" or add a client to the database:
