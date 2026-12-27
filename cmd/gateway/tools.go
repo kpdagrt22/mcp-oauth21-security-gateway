@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 )
 
 const toolsUsage = `Usage: mcp-gateway tools -url <MCP server> -file <file> [options]
+       mcp-gateway tools -server <name in GATEWAY_SERVERS_PATH> [options]
 
 Compares the tools of an MCP server, and its instructions for agents, with a file
 of approved tools. The exit status is 1 if they differ. With -write, it puts the
@@ -47,6 +49,7 @@ func toolsCommand(args []string, stdout, stderr io.Writer) error {
 	url := flags.String("url", os.Getenv("GATEWAY_UPSTREAM_MCP_URL"), "address of the MCP `server`, or GATEWAY_UPSTREAM_MCP_URL")
 	file := flags.String("file", os.Getenv("GATEWAY_TOOLS_PATH"), "`file` of approved tools, or GATEWAY_TOOLS_PATH")
 	policyPath := flags.String("policy", os.Getenv("GATEWAY_POLICY_PATH"), "only the tools in this policy `file`, or GATEWAY_POLICY_PATH. Default: all tools")
+	name := flags.String("server", "", "take these three from the MCP server with this `name` in GATEWAY_SERVERS_PATH")
 	write := flags.Bool("write", false, "write the current tools into the file")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -57,8 +60,20 @@ func toolsCommand(args []string, stdout, stderr io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
+	if *name != "" {
+		servers, err := listedServers(*name)
+		if err != nil {
+			return err
+		}
+		*url = cmp.Or(*url, servers[0].URL)
+		*file = cmp.Or(*file, servers[0].ToolsPath)
+		*policyPath = cmp.Or(*policyPath, servers[0].PolicyPath)
+		if *file == "" {
+			return fmt.Errorf("the server %q has no approvedTools in the list, so -file is required", *name)
+		}
+	}
 	if *url == "" || *file == "" {
-		return errors.New("-url and -file are required")
+		return errors.New("-url and -file are required, or -server if there is a list of servers")
 	}
 
 	matters := func(string) bool { return true }

@@ -31,7 +31,7 @@ func (r *Recorder) exporter(ctx context.Context, w io.Writer, tool string, repor
 		if plaintext == nil {
 			return nil
 		}
-		if tool != "" && toolOf(record.Trace) != tool {
+		if _, called := toolOf(record.Trace); tool != "" && called != tool {
 			return nil
 		}
 		if _, err := w.Write(append(plaintext, '\n')); err != nil {
@@ -70,12 +70,14 @@ func (r *Recorder) open(ctx context.Context, event store.AuditEvent) ([]byte, st
 	return plaintext, record, nil
 }
 
-func toolOf(trace json.RawMessage) string {
+// toolOf returns the tool of a call. The server is empty if the gateway has only one.
+func toolOf(trace json.RawMessage) (server, tool string) {
 	var call struct {
-		Tool string `json:"tool"`
+		Server string `json:"server"`
+		Tool   string `json:"tool"`
 	}
 	if err := json.Unmarshal(trace, &call); err != nil {
-		return ""
+		return "", ""
 	}
-	return call.Tool
+	return call.Server, call.Tool
 }

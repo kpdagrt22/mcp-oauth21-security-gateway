@@ -17,9 +17,10 @@ import (
 // restart starts the gateway again with the same data, but in another mode.
 func (e *mcpTestEnv) restart(trialMode bool) (log *bytes.Buffer) {
 	log = &bytes.Buffer{}
-	cfg := config.Defaults()
-	cfg.TrialMode = trialMode
-	e.server = New(cfg, slog.New(slog.NewJSONHandler(log, nil)), e.server.deps)
+	deps := e.server.deps
+	deps.MCPServers = []MCPServer{e.proxy().MCPServer}
+	deps.MCPServers[0].TrialMode = trialMode
+	e.server = New(config.Defaults(), slog.New(slog.NewJSONHandler(log, nil)), deps)
 	return log
 }
 
@@ -82,10 +83,10 @@ func TestTrialModeReportsWhatThePolicyWouldRefuse(t *testing.T) {
 
 				metrics := env.metricsText(t)
 				for line, want := range map[string]bool{
-					"\ngateway_trial_mode 1\n":                             trialMode,
-					"\ngateway_trial_mode 0\n":                             !trialMode,
-					`gateway_mcp_decisions_total{decision="would_deny"} 1`: decision != "",
-					fmt.Sprintf(`gateway_mcp_decisions_total{decision="allow"} %d`+"\n", test.earlier): true,
+					"\ngateway_trial_mode{server=\"\"} 1\n":                                                      trialMode,
+					"\ngateway_trial_mode{server=\"\"} 0\n":                                                      !trialMode,
+					`gateway_mcp_decisions_total{decision="would_deny",server=""} 1`:                             decision != "",
+					fmt.Sprintf(`gateway_mcp_decisions_total{decision="allow",server=""} %d`+"\n", test.earlier): true,
 				} {
 					if strings.Contains(metrics, line) != want {
 						t.Errorf("metrics have %q = %t, want %t", line, !want, want)
@@ -129,7 +130,7 @@ func TestTrialModeStaysStrictOtherwise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.server.deps.ApprovedTools, err = tools.Parse(content); err != nil {
+	if env.proxy().ApprovedTools, err = tools.Parse(content); err != nil {
 		t.Fatal(err)
 	}
 	env.restart(true)

@@ -10,9 +10,9 @@ import (
 // requireOwnOrigin rejects requests that a browser sent from another site. MCP
 // requires this check against DNS rebinding. Clients outside a browser send no
 // Origin header.
-func (s *Server) requireOwnOrigin(audience string, next http.Handler) http.Handler {
+func (s *proxy) requireOwnOrigin(next http.Handler) http.Handler {
 	own := ""
-	if parsed, err := url.Parse(audience); err == nil && parsed.Host != "" {
+	if parsed, err := url.Parse(s.Address); err == nil && parsed.Host != "" {
 		own = parsed.Scheme + "://" + parsed.Host
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

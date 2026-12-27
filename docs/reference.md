@@ -10,7 +10,7 @@
 | `POST` | `/oauth/authorize` | Repeat those checks, verify the approver's sign-in, then return `303` with a single-use code (or `error=access_denied`) |
 | `POST` | `/oauth/token` | `authorization_code` exchange and rotating `refresh_token` grants |
 | `POST` | `/oauth/revoke` | Idempotent refresh-token family revocation (`200` regardless of token state) |
-| `POST` | `/mcp` | Bearer-authenticated, method-allowlisted, policy-enforced MCP JSON-RPC 2.0 proxy |
+| `POST` | `/mcp` | Bearer-authenticated, method-allowlisted, policy-enforced MCP JSON-RPC 2.0 proxy. With [several MCP servers](#several-mcp-servers), `/mcp/<name>` for each one instead |
 | `GET` | `/healthz` | Liveness probe (public listener) — `200 {"status":"ok"}` |
 | `GET` | `/readyz` | Readiness probe (public listener, checks store) — `200 {"status":"ready","checks":{"store":"ok"}}` or `503` |
 | `GET` | `/metrics` | Prometheus exposition on the **dedicated internal listener** only (`GATEWAY_METRICS_ADDR`, default `:9090`); public listener returns `404` |
@@ -47,6 +47,7 @@
 | `GATEWAY_DATABASE_URL` | `""` (in-memory store) | PostgreSQL DSN; required in staging/production. Startup applies pending embedded migrations. |
 | `GATEWAY_POLICY_PATH` | `configs/policy.example.json` | Policy file validated against the embedded Draft 2020-12 schema |
 | `GATEWAY_TOOLS_PATH` | `""` (no check) | File of [approved tools](#approved-tools) and instructions. Agents cannot use a tool that differs from it. |
+| `GATEWAY_SERVERS_PATH` | `""` | List of [several MCP servers](#several-mcp-servers). It replaces `GATEWAY_UPSTREAM_MCP_URL`, `GATEWAY_POLICY_PATH` and `GATEWAY_TOOLS_PATH`. |
 | `GATEWAY_TRIAL_MODE` | `false` | `true` lets calls through that the policy forbids, and records them. See [Trial mode](#trial-mode). |
 | `GATEWAY_OAUTH_ISSUER` | `http://localhost:8080` | OAuth issuer URL and JWT `iss`; explicit value required in staging/production |
 | `GATEWAY_AUDIENCE` | `http://localhost:8080/mcp` | Required `resource`/JWT `aud`; explicit value required in staging/production |
@@ -63,7 +64,7 @@
 | `GATEWAY_OIDC_GROUPS_CLAIM` | `groups` | Claim of the ID token that lists a person's groups |
 | `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | The name of `GATEWAY_TRACE_KEK`. Each audit record says which key it needs. A key in AWS KMS does not need one. |
 | `GATEWAY_TRACE_OTHER_KEYS` | `""` | More audit keys, as `ID=key`, or the ARN of a key in AWS KMS, separated by commas. The gateway only reads old records with them. See [Replace the keys](#replace-the-keys). |
-| `GATEWAY_UPSTREAM_MCP_URL` | `""` | Upstream MCP HTTP(S) endpoint; `/mcp` returns `503` if unset; required in staging/production |
+| `GATEWAY_UPSTREAM_MCP_URL` | `""` | Upstream MCP HTTP(S) endpoint; `/mcp` returns `503` if unset; staging/production require it or `GATEWAY_SERVERS_PATH` |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `10s` | Upstream HTTP client timeout (must be less than `GATEWAY_HTTP_WRITE_TIMEOUT`) |
 | `GATEWAY_MAX_REQUEST_BYTES` | `1048576` | Maximum request and upstream response body size |
 | `GATEWAY_AUTH_CODE_TTL` | `5m` | Authorization code lifetime |
@@ -84,6 +85,44 @@ The command uses the same validation and compilation as gateway startup, but
 does not start the server, load its environment configuration, or connect to a
 database. A valid policy exits with status 0; an invalid or unreadable file
 prints an error to standard error and exits with status 1.
+
+### Several MCP servers
+
+One gateway can protect several MCP servers. Each one has its own address, policy, approved tools and rate limits, and a token for one is refused at the others.
+
+1. Write a list, for example `servers.json`. The paths in it are relative to this file:
+
+   ```json
+   [
+     { "name": "github", "url": "http://github-mcp:8080/mcp", "policy": "github/policy.json", "approvedTools": "github/tools.json" },
+     { "name": "tickets", "url": "http://tickets-mcp:8080/mcp", "policy": "tickets/policy.json", "trialMode": true }
+   ]
+   ```
+
+   `approvedTools` and `trialMode` are optional. A name has up to 63 lower-case letters, digits and hyphens.
+
+2. Check the list and all the files in it, also in CI:
+
+   ```sh
+   mcp-gateway -check-servers servers.json
+   ```
+
+3. Set `GATEWAY_SERVERS_PATH` to the file, remove `GATEWAY_UPSTREAM_MCP_URL`, `GATEWAY_POLICY_PATH` and `GATEWAY_TOOLS_PATH`, and restart the gateway.
+4. Connect clients to the address of each server. It is `GATEWAY_AUDIENCE` with the name at the end:
+
+   ```sh
+   claude mcp add --transport http github https://mcp.example.com/mcp/github
+   ```
+
+What to know:
+
+- **Somebody approves an agent for each server.** The approval page shows the address. [Approvers](#approvers) and [clients](#clients) are the same for all servers, so whoever may approve an agent can do it for every server that has this agent in its policy.
+- **If one server is slow or down,** calls to the others go on. They share only the gateway itself and its database.
+- **If one policy has a mistake,** the gateway does not start, and says which server it is. In a rolling update, the old gateways keep running for all servers.
+- **To remove a server,** take it off the list and restart. Its address is gone at once, and its sessions end at the next refresh.
+- **When you change from one server to a list,** the address of the first one changes too, so its clients connect again and somebody approves them once more. Clients [in the database](connect-a-client.md#clients-without-such-a-document) need the new address in `allowed_audiences`.
+- **To find out which server it was:** audit records of calls have a `server`, and approvals have the address as `resource`. The [metrics](#prometheus-metrics) for MCP have a label `server`.
+- **`GATEWAY_TRIAL_MODE=true`** puts all servers into [trial mode](#trial-mode), `trialMode` only one.
 
 ### Trial mode
 
@@ -128,6 +167,8 @@ An MCP server can change a tool at any time, and the model reads whatever the ne
 2. Read the file and commit it. Characters that you would not see are written as `\u200b`.
 3. Set `GATEWAY_TOOLS_PATH` to the file and restart the gateway.
 
+With [several MCP servers](#several-mcp-servers), use `-server <name>` instead of `-url`, `-policy` and `-file`, and `approvedTools` in the list instead of `GATEWAY_TOOLS_PATH`.
+
 From then on, a tool that changed or is new disappears from `tools/list`, and calls to it get `403 tool_not_approved`. When you update the MCP server, run the command again and review the difference like any other change. Without `-write`, it only compares and exits with status 1 if something differs, so it also works as a check in CI.
 
 - **What counts as a change:** every field, including inputs and annotations. The order of JSON fields does not matter.
@@ -145,7 +186,7 @@ An agent has a session from its approval until its refresh token expires, 30 day
 mcp-gateway sessions
 ```
 
-It lists the agent, the client, who approved it and when, and the last token refresh. An agent that works refreshes its token about every 15 minutes (`GATEWAY_ACCESS_TOKEN_TTL`). `-agent`, `-client` and `-session` limit the list, and `-json` prints one JSON object per line.
+It lists the agent, the client, who approved it and when, and the last token refresh. An agent that works refreshes its token about every 15 minutes (`GATEWAY_ACCESS_TOKEN_TTL`). `-agent`, `-client` and `-session` limit the list, and `-json` prints one JSON object per line. If the sessions are for different [MCP servers](#several-mcp-servers), it also shows the address of the server.
 
 With `-end`, the command ends these sessions immediately, including access tokens that are already issued:
 
@@ -182,7 +223,8 @@ It lists every tool that an agent may call with at least some arguments. To take
 - **Options:** `-since` changes the period from 90 days to, for example, `720h`. `-agent` shows one agent, `-unused` only what nobody used, and `-json` prints JSON. The exit status does not depend on what the report says.
 - **"Not used" is only as good as the trail.** The report says so if the records in the database do not go back far enough, for example after an [archive](#keep-old-records-somewhere-else). It cannot know when you added a permission, or that an agent had another name before. And some tools are needed once a year.
 - **What counts:** calls that the policy allowed, also if the MCP server then answered with an error. Refused calls do not count. In [trial mode](#trial-mode), every call counts, because each one goes through.
-- **Settings:** the same as for [`mcp-gateway audit`](#read-the-audit-trail), and the policy from `-policy` or `GATEWAY_POLICY_PATH`. It only reads. In Kubernetes: `kubectl exec deployment/<name> -- /app/gateway permissions`.
+- **[Several MCP servers](#several-mcp-servers):** the report has a column for the server, and `-server` shows only one. Calls from before the list count for every server that has a tool with the same name, because their records do not say more.
+- **Settings:** the same as for [`mcp-gateway audit`](#read-the-audit-trail), and the policy from `-policy`, `GATEWAY_POLICY_PATH` or `GATEWAY_SERVERS_PATH`. It only reads. In Kubernetes: `kubectl exec deployment/<name> -- /app/gateway permissions`.
 
 ### Read the audit trail
 
@@ -198,6 +240,7 @@ mcp-gateway audit -since 24h -type mcp.tool.denied
 
 - **Filters:** `-since`, `-until`, `-agent`, `-tool` and `-type`. Times are a duration such as `24h`, or a date such as `2026-12-31T00:00:00Z`.
 - **Settings:** it needs `GATEWAY_DATABASE_URL` and the settings of the [audit key](#replace-the-keys). It only reads, so a read-only database user is enough.
+- **One of [several MCP servers](#several-mcp-servers):** `mcp-gateway audit | jq -c 'select(.trace.server == "github")'`
 - **In Kubernetes,** run it in a gateway pod: `kubectl exec deployment/<name> -- /app/gateway audit -since 24h`.
 - **One session:** the records of calls contain a `session_id`, the same as in [`mcp-gateway sessions`](#sessions).
 - **Problems:** it reports records that it cannot decrypt, or whose time or type was changed in the database, and then exits with status 1.
@@ -355,6 +398,7 @@ still permit the call. An amount equal to the limit also does not match
 An agent can make 30 calls of this tool at once. After that, there is room for one more every 2 seconds (60 / 30). With `"scope": "tool"`, all agents share the 30 calls. Above the limit, the answer is `429`, and `Retry-After` says how long to wait.
 
 - **All gateways with the same database count together,** also after a restart. If you change a limit, the count starts again.
+- **Each MCP server has its own count,** also if two of them have a tool with the same name.
 - **If the database does not answer within 250 ms,** the call does not wait any longer. For 5 seconds, each gateway then counts only its own calls, so agents can make more calls than the limit. The log says `the database does not count the calls for the rate limits`.
 - **After a crash of the database,** the count starts again too. PostgreSQL does not keep this table, so that counting is fast.
 - **It costs one query per call,** and only for tools with a limit. In our test, that took 0.34 ms with the database on the same computer. Add the time to reach yours. One limit can count about 5,800 calls per second. To measure it yourself: `go test ./internal/store/postgres -run XXX -bench CountCall`, with `GATEWAY_TEST_DATABASE_URL` set to an empty database.
@@ -387,7 +431,7 @@ A person has to sign in and approve each client before it gets a token. There ar
 - **[Company login](#company-login)** for teams: the accounts, MFA and groups of your identity provider.
 - **[Passwords](#passwords)** to try the gateway, or if you have no identity provider.
 
-`GATEWAY_APPROVERS` lists who may approve which agent. Agent IDs must exist in the policy file, or the gateway does not start. Removing an approver does not end the sessions they approved. [`mcp-gateway sessions`](#sessions) shows and ends them.
+`GATEWAY_APPROVERS` lists who may approve which agent. Agent IDs must exist in the policy file, or in one of them, or the gateway does not start. Removing an approver does not end the sessions they approved. [`mcp-gateway sessions`](#sessions) shows and ends them.
 
 #### Company login
 
@@ -511,7 +555,7 @@ The signing key for tokens cannot be in KMS yet.
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
 - Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.tools.check`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
-- **Audit log lines:** for every audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `session_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail). A line with `"stored":false` and the level `ERROR` is about a record that [the database did not store](#if-the-database-fails).
+- **Audit log lines:** for every audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `server`, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `session_id`, `resource`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail). A line with `"stored":false` and the level `ERROR` is about a record that [the database did not store](#if-the-database-fails).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
 
 ### Prometheus metrics
@@ -524,10 +568,12 @@ The metrics server listens only on `GATEWAY_METRICS_ADDR` (default `:9090`) and 
 | `gateway_http_request_duration_seconds` | Histogram | `method`, `route` | HTTP latency on the public listener |
 | `gateway_oauth_events_total` | Counter | `event` (`authorize`, `token_issued`, `refresh_rotated`, `refresh_reuse_detected`, `revoked`, `rejected`) | OAuth 2.1 lifecycle events |
 | `gateway_oauth_rejections_total` | Counter | `reason` (bounded OAuth error codes or `other`) | Rejected OAuth requests |
-| `gateway_mcp_decisions_total` | Counter | `decision` (`allow`, `deny`, `would_deny`, `method_denied`, `rate_limited`, `invalid_request`, `upstream_error`) | MCP proxy decisions/outcomes |
-| `gateway_tools_not_approved` | Gauge | `change` (`changed`, `new`, `missing`) | Tools in the policy that differ from the [approved ones](#approved-tools), at the last check before a call |
-| `gateway_trial_mode` | Gauge | none | `1` in [trial mode](#trial-mode), else `0` |
+| `gateway_mcp_decisions_total` | Counter | `decision` (`allow`, `deny`, `would_deny`, `method_denied`, `rate_limited`, `invalid_request`, `upstream_error`), `server` | MCP proxy decisions/outcomes |
+| `gateway_tools_not_approved` | Gauge | `change` (`changed`, `new`, `missing`), `server` | Tools in the policy that differ from the [approved ones](#approved-tools), at the last check before a call |
+| `gateway_trial_mode` | Gauge | `server` | `1` in [trial mode](#trial-mode), else `0` |
 | `gateway_audit_operations_total` | Counter | `operation` (`encrypt`, `persist`), `outcome` (`success`, `error`) | Audit encryption/persistence outcomes |
+
+`server` is the name from the list of [several MCP servers](#several-mcp-servers). With only one, it is empty, which Prometheus treats like no label.
 
 The counters for OAuth events, rejections, MCP decisions and audit records start at 0, so an alert sees the first event too. For example, this one tells you that somebody used a stolen token:
 

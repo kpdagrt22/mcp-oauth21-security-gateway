@@ -17,7 +17,7 @@ import (
 func TestMetricsServerIsolatedAndGraceful(t *testing.T) {
 	t.Parallel()
 	metrics := observability.NewMetrics()
-	metrics.MCPDecision("allow")
+	metrics.MCPDecision("", "allow")
 
 	public := New(config.Defaults(), discardLogger(), Dependencies{})
 	pubRec := httptest.NewRecorder()
@@ -56,7 +56,7 @@ func TestMetricsServerIsolatedAndGraceful(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("metrics status = %d, want 200", resp.StatusCode)
 	}
-	if !strings.Contains(string(body), `gateway_mcp_decisions_total{decision="allow"} 1`) {
+	if !strings.Contains(string(body), `gateway_mcp_decisions_total{decision="allow",server=""} 1`) {
 		t.Errorf("metrics body missing decision series: %s", body)
 	}
 

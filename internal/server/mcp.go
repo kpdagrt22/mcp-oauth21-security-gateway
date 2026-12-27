@@ -60,7 +60,7 @@ func NewUpstreamHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+func (s *proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 	principal, ok := policy.PrincipalFromContext(r.Context())
 	if !ok {
 		s.deps.Telemetry.MCPDecision("deny")
@@ -108,7 +108,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	problem.WriteStatus(w, http.StatusForbidden, "method_denied", "Forbidden", "The JSON-RPC method is not allowlisted.")
 }
 
-func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal) {
+func (s *proxy) handleToolCall(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal) {
 	toolName, arguments, err := request.ToolCall()
 	if err != nil {
 		s.deps.Telemetry.MCPDecision("invalid_request")
@@ -119,13 +119,13 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 	forbidden := s.checkPolicy(r.Context(), principal, toolName, arguments)
 	if forbidden != nil {
 		s.recordRefusal(r.Context(), forbidden, request, principal, toolName, arguments)
-		if !s.trialMode {
+		if !s.TrialMode {
 			forbidden.write(w)
 			return
 		}
 	}
 
-	if s.deps.ApprovedTools != nil && !s.requireApprovedTool(w, r, request, principal, toolName, arguments) {
+	if s.ApprovedTools != nil && !s.requireApprovedTool(w, r, request, principal, toolName, arguments) {
 		return
 	}
 
@@ -143,16 +143,16 @@ type refusal struct {
 }
 
 // checkPolicy returns nil if the policy allows the call.
-func (s *Server) checkPolicy(ctx context.Context, principal policy.Principal, toolName string, arguments map[string]any) *refusal {
-	decision := s.deps.Policy.AuthorizeWithContext(ctx, principal.Agent.ID, principal.Claims.Scopes(), toolName, arguments)
-	toolPolicy, ok := s.deps.Policy.Tool(toolName)
+func (s *proxy) checkPolicy(ctx context.Context, principal policy.Principal, toolName string, arguments map[string]any) *refusal {
+	decision := s.Policy.AuthorizeWithContext(ctx, principal.Agent.ID, principal.Claims.Scopes(), toolName, arguments)
+	toolPolicy, ok := s.Policy.Tool(toolName)
 	if !decision.Allowed || !ok {
 		return &refusal{reason: decision.Reason, ruleID: decision.RuleID}
 	}
 	if toolPolicy.RateLimit == nil {
 		return nil
 	}
-	key := guardrails.RateLimitKey(toolPolicy.RateLimit.Scope, principal.Agent.ID, toolName)
+	key := guardrails.RateLimitKey(s.Address, toolPolicy.RateLimit.Scope, principal.Agent.ID, toolName)
 	allowed, retryAfter := s.deps.Limiter.Allow(ctx, key, toolPolicy.RateLimit.Requests, toolPolicy.RateLimit.WindowSeconds)
 	if allowed {
 		return nil
@@ -162,12 +162,12 @@ func (s *Server) checkPolicy(ctx context.Context, principal policy.Principal, to
 
 // recordRefusal counts and records a call that the policy forbids. In trial
 // mode the call goes through all the same, so the record gets its own type.
-func (s *Server) recordRefusal(ctx context.Context, forbidden *refusal, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {
+func (s *proxy) recordRefusal(ctx context.Context, forbidden *refusal, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {
 	eventType, outcome, decision := "mcp.tool.denied", "denied", "deny"
 	if forbidden.retryAfter > 0 {
 		eventType, outcome, decision = "mcp.tool.rate_limited", "rate_limited", "rate_limited"
 	}
-	if s.trialMode {
+	if s.TrialMode {
 		eventType, outcome, decision = "mcp.tool.would_deny", "would_deny", "would_deny"
 	}
 	s.deps.Telemetry.MCPDecision(decision)
@@ -194,8 +194,8 @@ func (f *refusal) write(w http.ResponseWriter) {
 	problem.WriteStatus(w, http.StatusForbidden, "tool_denied", "Forbidden", "The requested tool call is not permitted by policy.")
 }
 
-func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {
-	if s.deps.UpstreamURL == nil || s.deps.UpstreamClient == nil {
+func (s *proxy) forwardMCP(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) {
+	if s.URL == nil || s.deps.UpstreamClient == nil {
 		s.deps.Telemetry.MCPDecision("upstream_error")
 		problem.WriteStatus(w, http.StatusServiceUnavailable, "upstream_unavailable", "Service Unavailable", "No upstream MCP server is configured.")
 		return
@@ -224,7 +224,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		headers.Set(headerSessionID, id)
 	}
 
-	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.deps.UpstreamURL.String(), bytes.NewReader(request.Raw))
+	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.URL.String(), bytes.NewReader(request.Raw))
 	if err != nil {
 		s.deps.Telemetry.MCPDecision("upstream_error")
 		problem.WriteStatus(w, http.StatusInternalServerError, "upstream_request_failed", "Internal Server Error", "The upstream request could not be created.")
@@ -235,8 +235,8 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	upstreamReq.Header.Set("Accept", "application/json, text/event-stream")
 
 	ctx, span := s.deps.Telemetry.Start(r.Context(), "mcp.upstream.request", trace.SpanKindClient,
-		attribute.String("server.address", s.deps.UpstreamURL.Hostname()),
-		attribute.String("url.scheme", s.deps.UpstreamURL.Scheme),
+		attribute.String("server.address", s.URL.Hostname()),
+		attribute.String("url.scheme", s.URL.Scheme),
 		attribute.String("http.request.method", http.MethodPost),
 	)
 	outcome := "success"
@@ -365,7 +365,7 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 			return
 		}
 	}
-	if s.deps.ApprovedTools != nil && (request.Method == "initialize" || request.Method == "server/discover") {
+	if s.ApprovedTools != nil && (request.Method == "initialize" || request.Method == "server/discover") {
 		if body, err = s.approveInstructions(ctx, principal, body); err != nil {
 			recordFailure("invalid_response")
 			s.logger.WarnContext(ctx, "upstream returned an invalid answer to a client that connects", "agent_id", principal.Agent.ID, "error", err)
@@ -417,7 +417,7 @@ func methodLabel(method string) string {
 	return "other"
 }
 
-func (s *Server) requestTrace(request *guardrails.RPCRequest, toolName string, arguments map[string]any) map[string]any {
+func (s *proxy) requestTrace(request *guardrails.RPCRequest, toolName string, arguments map[string]any) map[string]any {
 	traceData := map[string]any{
 		"method": request.Method,
 	}
@@ -435,9 +435,9 @@ func (s *Server) requestTrace(request *guardrails.RPCRequest, toolName string, a
 	return traceData
 }
 
-func (s *Server) redactedArguments(toolName string, arguments map[string]any) map[string]any {
+func (s *proxy) redactedArguments(toolName string, arguments map[string]any) map[string]any {
 	rules := make([]guardrails.RedactionRule, 0)
-	if tool, ok := s.deps.Policy.Tool(toolName); ok {
+	if tool, ok := s.Policy.Tool(toolName); ok {
 		for _, rule := range tool.Redaction {
 			rules = append(rules, guardrails.RedactionRule{Argument: rule.Argument, Strategy: rule.Strategy})
 		}
@@ -447,8 +447,8 @@ func (s *Server) redactedArguments(toolName string, arguments map[string]any) ma
 
 // hideFields takes the fields out of the result of a tool that the policy hides, and
 // adds to the audit record what it did. In trial mode, it only says what it would do.
-func (s *Server) hideFields(toolName string, body []byte, record map[string]any) ([]byte, error) {
-	tool, _ := s.deps.Policy.Tool(toolName)
+func (s *proxy) hideFields(toolName string, body []byte, record map[string]any) ([]byte, error) {
+	tool, _ := s.Policy.Tool(toolName)
 	if len(tool.HideInResult) == 0 {
 		return body, nil
 	}
@@ -457,7 +457,7 @@ func (s *Server) hideFields(toolName string, body []byte, record map[string]any)
 		rules = append(rules, guardrails.HideRule{Field: rule.Field, Strategy: rule.Strategy})
 	}
 	filtered, hidden, err := s.deps.Redactor.HideInResponse(body, rules)
-	if s.trialMode {
+	if s.TrialMode {
 		record["would_hide_fields"] = hidden.Fields
 		if hidden.Withheld != "" || err != nil {
 			record["would_withhold"] = cmp.Or(hidden.Withheld, "result_invalid")
@@ -476,13 +476,16 @@ func (s *Server) hideFields(toolName string, body []byte, record map[string]any)
 
 // record adds the session to an audit record, so that somebody who looks into an
 // incident finds everything that the session did.
-func (s *Server) record(ctx context.Context, eventType string, principal policy.Principal, traceData map[string]any) error {
+func (s *proxy) record(ctx context.Context, eventType string, principal policy.Principal, traceData map[string]any) error {
 	traceData["client_id"] = principal.Claims.ClientID
 	traceData["session_id"] = principal.Claims.SessionID
+	if s.Name != "" {
+		traceData["server"] = s.Name
+	}
 	return s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, traceData)
 }
 
-func (s *Server) recordBestEffort(ctx context.Context, eventType string, principal policy.Principal, traceData map[string]any) {
+func (s *proxy) recordBestEffort(ctx context.Context, eventType string, principal policy.Principal, traceData map[string]any) {
 	if err := s.record(ctx, eventType, principal, traceData); err != nil {
 		s.logger.ErrorContext(ctx, "failed to record security audit event", "event_type", eventType, "error", err)
 	}

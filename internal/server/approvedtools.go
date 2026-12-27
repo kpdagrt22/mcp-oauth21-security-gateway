@@ -49,7 +49,7 @@ func (c *toolCheck) isFresh() bool {
 
 // checkTools asks the MCP server for its tools and compares them with their
 // approved definitions, at most once per interval.
-func (s *Server) checkTools(ctx context.Context, principal policy.Principal) error {
+func (s *proxy) checkTools(ctx context.Context, principal policy.Principal) error {
 	if s.toolCheck.isFresh() {
 		return nil
 	}
@@ -67,16 +67,16 @@ func (s *Server) checkTools(ctx context.Context, principal policy.Principal) err
 
 	ctx, span := s.deps.Telemetry.Start(ctx, "mcp.tools.check", trace.SpanKindInternal)
 	defer span.End()
-	if s.deps.ToolClient == nil {
+	if s.ToolClient == nil {
 		return errors.New("no upstream MCP server is configured")
 	}
-	offered, err := s.deps.ToolClient.List(ctx)
+	offered, err := s.ToolClient.List(ctx)
 	if err != nil {
 		span.SetStatus(codes.Error, "check failed")
 		return err
 	}
-	compared := s.deps.ApprovedTools.Compare(offered)
-	compared = append(compared, s.deps.ApprovedTools.Missing(compared)...)
+	compared := s.ApprovedTools.Compare(offered)
+	compared = append(compared, s.ApprovedTools.Missing(compared)...)
 	s.reportTools(ctx, principal, compared, true)
 	return nil
 }
@@ -85,7 +85,7 @@ func (s *Server) checkTools(ctx context.Context, principal policy.Principal) err
 // Tools that are not in the policy do not matter, because no agent can use them,
 // except in trial mode.
 // The list is complete if it comes from a check, not from an agent's request.
-func (s *Server) reportTools(ctx context.Context, principal policy.Principal, compared []tools.Tool, complete bool) {
+func (s *proxy) reportTools(ctx context.Context, principal policy.Principal, compared []tools.Tool, complete bool) {
 	status := make(map[string]tools.Status, len(compared))
 	reported := map[string]string{}
 	count := map[tools.Status]int{}
@@ -95,7 +95,7 @@ func (s *Server) reportTools(ctx context.Context, principal policy.Principal, co
 	c := s.toolCheck
 	c.mu.Lock()
 	for _, tool := range compared {
-		if _, inPolicy := s.deps.Policy.Tool(tool.Name); !inPolicy && !s.trialMode {
+		if _, inPolicy := s.Policy.Tool(tool.Name); !inPolicy && !s.TrialMode {
 			continue
 		}
 		status[tool.Name] = tool.Status
@@ -146,7 +146,7 @@ func (s *Server) reportTools(ctx context.Context, principal policy.Principal, co
 // approveInstructions removes the instructions of the MCP server from the response to a
 // client that connects, unless a person has approved this text. Many clients put it into
 // the system prompt.
-func (s *Server) approveInstructions(ctx context.Context, principal policy.Principal, body []byte) ([]byte, error) {
+func (s *proxy) approveInstructions(ctx context.Context, principal policy.Principal, body []byte) ([]byte, error) {
 	return changeResult(body, func(result map[string]json.RawMessage) error {
 		for key := range result {
 			// Some JSON parsers ignore letter case. They must not find another text.
@@ -156,7 +156,7 @@ func (s *Server) approveInstructions(ctx context.Context, principal policy.Princ
 		}
 		text := string(result["instructions"]) // if it is not a text, nobody has approved it
 		_ = json.Unmarshal(result["instructions"], &text)
-		status := s.deps.ApprovedTools.CompareInstructions(text)
+		status := s.ApprovedTools.CompareInstructions(text)
 		if status != tools.Unchanged {
 			delete(result, "instructions")
 		}
@@ -166,7 +166,7 @@ func (s *Server) approveInstructions(ctx context.Context, principal policy.Princ
 }
 
 // reportInstructions records a text that the gateway has removed, once.
-func (s *Server) reportInstructions(ctx context.Context, principal policy.Principal, status tools.Status, text string) {
+func (s *proxy) reportInstructions(ctx context.Context, principal policy.Principal, status tools.Status, text string) {
 	removed := status == tools.Changed || status == tools.New
 	s.toolCheck.mu.Lock()
 	known := s.toolCheck.reportedInstructions
@@ -188,15 +188,15 @@ func (s *Server) reportInstructions(ctx context.Context, principal policy.Princi
 
 // approvedTools returns the approved definitions of the offered tools and leaves
 // out the others.
-func (s *Server) approvedTools(ctx context.Context, principal policy.Principal, offered []json.RawMessage) ([]json.RawMessage, error) {
-	compared := s.deps.ApprovedTools.Compare(offered)
+func (s *proxy) approvedTools(ctx context.Context, principal policy.Principal, offered []json.RawMessage) ([]json.RawMessage, error) {
+	compared := s.ApprovedTools.Compare(offered)
 	s.reportTools(ctx, principal, compared, false)
 	approved := make([]json.RawMessage, 0, len(compared))
 	for _, tool := range compared {
 		if tool.Status != tools.Unchanged {
 			continue
 		}
-		definition, err := s.deps.ApprovedTools.Definition(tool.Name)
+		definition, err := s.ApprovedTools.Definition(tool.Name)
 		if err != nil {
 			return nil, fmt.Errorf("encode approved tool: %w", err)
 		}
@@ -206,14 +206,14 @@ func (s *Server) approvedTools(ctx context.Context, principal policy.Principal, 
 }
 
 // visibleTools returns the tools that an agent gets to see.
-func (s *Server) visibleTools(ctx context.Context, principal policy.Principal, offered []json.RawMessage) ([]json.RawMessage, error) {
-	if s.deps.ApprovedTools != nil {
+func (s *proxy) visibleTools(ctx context.Context, principal policy.Principal, offered []json.RawMessage) ([]json.RawMessage, error) {
+	if s.ApprovedTools != nil {
 		var err error
 		if offered, err = s.approvedTools(ctx, principal, offered); err != nil {
 			return nil, err
 		}
 	}
-	if s.trialMode {
+	if s.TrialMode {
 		// Agents cannot try a tool that they do not see.
 		return offered, nil
 	}
@@ -225,10 +225,10 @@ func (s *Server) visibleTools(ctx context.Context, principal policy.Principal, o
 		if err := json.Unmarshal(tool, &named); err != nil {
 			return nil, fmt.Errorf("decode tool: %w", err)
 		}
-		if !s.deps.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), named.Name) {
+		if !s.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), named.Name) {
 			continue
 		}
-		if named, _ := s.deps.Policy.Tool(named.Name); len(named.HideInResult) > 0 {
+		if named, _ := s.Policy.Tool(named.Name); len(named.HideInResult) > 0 {
 			var err error
 			if tool, err = withoutOutputSchema(tool); err != nil {
 				return nil, err
@@ -252,7 +252,7 @@ func withoutOutputSchema(tool json.RawMessage) (json.RawMessage, error) {
 
 // requireApprovedTool answers the request and returns false if the tool is not
 // as approved, or if the gateway cannot find out.
-func (s *Server) requireApprovedTool(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) bool {
+func (s *proxy) requireApprovedTool(w http.ResponseWriter, r *http.Request, request *guardrails.RPCRequest, principal policy.Principal, toolName string, arguments map[string]any) bool {
 	ctx := r.Context()
 	if err := s.checkTools(ctx, principal); err != nil {
 		s.deps.Telemetry.MCPDecision("upstream_error")

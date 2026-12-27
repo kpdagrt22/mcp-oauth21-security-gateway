@@ -30,7 +30,7 @@ type Metrics struct {
 	mcpDecisions    *prometheus.CounterVec
 	auditOperations *prometheus.CounterVec
 	unapprovedTools *prometheus.GaugeVec
-	trialMode       prometheus.Gauge
+	trialMode       *prometheus.GaugeVec
 }
 
 // NewMetrics constructs a dedicated Prometheus registry with gateway metrics.
@@ -58,7 +58,7 @@ func NewMetrics() *Metrics {
 		mcpDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gateway_mcp_decisions_total",
 			Help: "MCP proxy decisions and outcomes by bounded decision name.",
-		}, []string{"decision"}),
+		}, []string{"decision", "server"}),
 		auditOperations: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gateway_audit_operations_total",
 			Help: "Audit persistence and encryption outcomes.",
@@ -66,11 +66,11 @@ func NewMetrics() *Metrics {
 		unapprovedTools: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "gateway_tools_not_approved",
 			Help: "Tools in the policy that differ from their approved definition, at the last check.",
-		}, []string{"change"}),
-		trialMode: prometheus.NewGauge(prometheus.GaugeOpts{
+		}, []string{"change", "server"}),
+		trialMode: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "gateway_trial_mode",
 			Help: "Whether calls go through that the policy forbids: 1 for yes, 0 for no.",
-		}),
+		}, []string{"server"}),
 	}
 	registry.MustRegister(
 		m.httpRequests,
@@ -94,7 +94,6 @@ func (m *Metrics) startCountersAtZero() {
 	for counter, labels := range map[*prometheus.CounterVec]map[string]struct{}{
 		m.oauthEvents:     oauthEvents,
 		m.oauthRejections: oauthReasons,
-		m.mcpDecisions:    mcpDecisions,
 	} {
 		for label := range labels {
 			if label != "other" {
@@ -152,12 +151,26 @@ func (m *Metrics) OAuthRejected(reason string) {
 	m.oauthRejections.WithLabelValues(normalizeLabel(reason, oauthReasons, "other")).Inc()
 }
 
-// MCPDecision increments the MCP decision counter with bounded normalization.
-func (m *Metrics) MCPDecision(decision string) {
+// startServer shows the counters of an MCP server before its first event. Each server
+// has its own name. If the gateway has only one, the name is empty, and Prometheus leaves
+// out an empty label.
+func (m *Metrics) startServer(server string) {
 	if m == nil {
 		return
 	}
-	m.mcpDecisions.WithLabelValues(normalizeLabel(decision, mcpDecisions, "other")).Inc()
+	for decision := range mcpDecisions {
+		if decision != "other" {
+			m.mcpDecisions.WithLabelValues(decision, server)
+		}
+	}
+}
+
+// MCPDecision increments the MCP decision counter with bounded normalization.
+func (m *Metrics) MCPDecision(server, decision string) {
+	if m == nil {
+		return
+	}
+	m.mcpDecisions.WithLabelValues(normalizeLabel(decision, mcpDecisions, "other"), server).Inc()
 }
 
 // AuditOperation increments the audit operation counter with bounded normalization.
@@ -172,15 +185,15 @@ func (m *Metrics) AuditOperation(operation, outcome string) {
 }
 
 // ToolsNotApproved sets how many tools have a kind of change since their approval.
-func (m *Metrics) ToolsNotApproved(change string, count int) {
+func (m *Metrics) ToolsNotApproved(server, change string, count int) {
 	if m == nil {
 		return
 	}
-	m.unapprovedTools.WithLabelValues(normalizeLabel(change, toolChanges, "other")).Set(float64(count))
+	m.unapprovedTools.WithLabelValues(normalizeLabel(change, toolChanges, "other"), server).Set(float64(count))
 }
 
 // TrialMode sets whether calls go through that the policy forbids.
-func (m *Metrics) TrialMode(on bool) {
+func (m *Metrics) TrialMode(server string, on bool) {
 	if m == nil {
 		return
 	}
@@ -188,7 +201,7 @@ func (m *Metrics) TrialMode(on bool) {
 	if on {
 		value = 1
 	}
-	m.trialMode.Set(value)
+	m.trialMode.WithLabelValues(server).Set(value)
 }
 
 func statusClassFor(status int) string {
@@ -228,6 +241,9 @@ func normalizeHTTPMethod(method string) string {
 func routeLabel(path string) string {
 	if strings.HasPrefix(path, "/.well-known/oauth-protected-resource") {
 		return "well-known"
+	}
+	if strings.HasPrefix(path, "/mcp/") { // one of several servers
+		return "mcp"
 	}
 	switch path {
 	case "/.well-known/oauth-authorization-server":

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -90,7 +91,7 @@ func sessionsCommand(args []string, stdout, stderr io.Writer) error {
 	var auditErr error
 	for _, session := range append(ended, canceled...) {
 		eventType, record := "oauth.session.ended", map[string]any{
-			"client_id": session.ClientID, "session_id": session.ID, "approver": session.ApprovedBy, "reason": *reason,
+			"client_id": session.ClientID, "session_id": session.ID, "resource": session.Audience, "approver": session.ApprovedBy, "reason": *reason,
 		}
 		if session.ID == "" {
 			eventType = "oauth.approval.canceled"
@@ -119,7 +120,7 @@ func printSessions(w io.Writer, sessions []store.Session, asJSON bool) error {
 		encoder := json.NewEncoder(w)
 		for _, session := range sessions {
 			if err := encoder.Encode(map[string]any{
-				"session_id": session.ID, "agent_id": session.AgentID, "client_id": session.ClientID,
+				"session_id": session.ID, "agent_id": session.AgentID, "client_id": session.ClientID, "resource": session.Audience,
 				"approver": session.ApprovedBy, "since": session.Since.UTC(),
 				"last_refresh": session.LastRefresh.UTC(), "expires_at": session.ExpiresAt.UTC(),
 			}); err != nil {
@@ -129,15 +130,25 @@ func printSessions(w io.Writer, sessions []store.Session, asJSON bool) error {
 		return nil
 	}
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(table, "SESSION\tAGENT\tCLIENT\tAPPROVED BY\tSINCE (UTC)\tLAST REFRESH")
+	// With only one MCP server, its address says nothing.
+	several := slices.ContainsFunc(sessions, func(session store.Session) bool { return session.Audience != sessions[0].Audience })
+	_, _ = fmt.Fprint(table, "SESSION\tAGENT\tCLIENT\tAPPROVED BY\tSINCE (UTC)\tLAST REFRESH")
+	if several {
+		_, _ = fmt.Fprint(table, "\tMCP SERVER")
+	}
+	_, _ = fmt.Fprintln(table)
 	const minutes = "2006-01-02 15:04"
 	for _, session := range sessions {
 		approver := printable(session.ApprovedBy)
 		if approver == "" {
 			approver = "(unknown)"
 		}
-		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", session.ID, session.AgentID, printable(session.ClientID), approver,
+		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s", session.ID, session.AgentID, printable(session.ClientID), approver,
 			session.Since.UTC().Format(minutes), session.LastRefresh.UTC().Format(minutes))
+		if several {
+			_, _ = fmt.Fprint(table, "\t"+session.Audience)
+		}
+		_, _ = fmt.Fprintln(table)
 	}
 	return table.Flush()
 }

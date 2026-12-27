@@ -40,6 +40,17 @@ key() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
 step "Check the chart"
 helm lint --strict "${CHART}" "${values[@]}"
 helm template gateway "${CHART}" "${values[@]}" --values deploy/helm/test/all-options.yaml > "${work}/manifests.yaml"
+several=(--values deploy/helm/test/values.yaml --set upstreamUrl=
+  --set servers.tickets.url=http://upstream:9000/mcp --set servers.archive.url=http://archive.invalid/mcp
+  --set-file servers.tickets.policy=configs/policy.example.json --set-file servers.archive.policy=configs/policy.example.json
+  --set-file servers.tickets.approvedTools=deploy/helm/test/tools.json --set servers.archive.trialMode=true)
+{ echo ---; helm template gateway "${CHART}" "${several[@]}"; } >> "${work}/manifests.yaml"
+for mistake in upstreamUrl=http://upstream:9000/mcp servers.tickets.approvedtools=x servers.other.url=http://other/mcp; do
+  if helm template gateway "${CHART}" "${several[@]}" --set "${mistake}" > /dev/null 2>&1; then
+    echo "error: the chart accepts ${mistake} with a list of servers" >&2
+    exit 1
+  fi
+done
 check_schemas() {
   docker run --rm -i --volume "${work}/schemas:/schemas" "${KUBECONFORM}" \
     -cache /schemas -strict -summary \
@@ -117,6 +128,13 @@ if kubectl rollout status "deployment/${GATEWAY}" --timeout=20s; then
 fi
 kubectl label pod other app=demo --overwrite
 fetch other "${GATEWAY}:8080/readyz"
+
+step "Upgrade to two MCP servers"
+helm upgrade gateway "${CHART}" "${several[@]}" --wait --timeout 3m
+for server in tickets archive; do
+  fetch other "${GATEWAY}:8080/.well-known/oauth-protected-resource/mcp/${server}" | grep -F "/mcp/${server}\""
+done
+kubectl exec "deployment/${GATEWAY}" -- /app/gateway tools -server tickets
 
 echo
 echo "The chart works."

@@ -77,7 +77,7 @@ func TestApprovalPagesWarnAboutTrialMode(t *testing.T) {
 	const warning = "This agent can use every tool of the server."
 	for _, trialMode := range []bool{false, true} {
 		env := newTestEnv(t)
-		env.svc.cfg.TrialMode = trialMode
+		env.svc.resources[testAudience] = Resource{Address: testAudience, Agents: env.catalog, TrialMode: trialMode}
 		rec := httptest.NewRecorder()
 		newTestMux(t, env).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authorizeQuery(validAuthorizeRequest()).Encode(), nil))
 		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), warning) != trialMode {
@@ -85,7 +85,7 @@ func TestApprovalPagesWarnAboutTrialMode(t *testing.T) {
 		}
 
 		company := newCompanyEnv(t)
-		company.svc.cfg.TrialMode = trialMode
+		company.svc.resources[testAudience] = Resource{Address: testAudience, Agents: company.catalog, TrialMode: trialMode}
 		page := company.do(company.start(t))
 		if page.Code != http.StatusOK || strings.Contains(page.Body.String(), warning) != trialMode {
 			t.Errorf("trial mode %t: page after the company login = %d %s", trialMode, page.Code, page.Body)

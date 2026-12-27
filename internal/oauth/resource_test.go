@@ -13,8 +13,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 
 	env := newTestEnv(t)
 	mux := newTestMux(t, env)
-	want := env.svc.ProtectedResourceMetadata()
-	canonical, err := ProtectedResourceMetadataURL(want.Resource)
+	canonical, err := ProtectedResourceMetadataURL(testAudience)
 	if err != nil {
 		t.Fatalf("ProtectedResourceMetadataURL() error = %v", err)
 	}
@@ -39,7 +38,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatalf("decode metadata: %v", err)
 		}
-		if got.Resource != want.Resource || len(got.AuthorizationServers) != 1 || got.AuthorizationServers[0] != env.svc.Metadata().Issuer {
+		if got.Resource != testAudience || len(got.AuthorizationServers) != 1 || got.AuthorizationServers[0] != env.svc.Metadata().Issuer {
 			t.Errorf("GET %s metadata = %+v", path, got)
 		}
 	}

@@ -38,24 +38,37 @@ type readinessPayload struct {
 // Dependencies groups collaborators injected into the HTTP server.
 type Dependencies struct {
 	OAuth          *oauth.Handler
-	Policy         *policy.Policy
-	Auth           *policy.Authenticator
+	MCPServers     []MCPServer
 	Decoder        *guardrails.JSONRPCDecoder
 	Limiter        *guardrails.Limiter
 	Redactor       *guardrails.Redactor
 	Audit          *audit.Recorder
 	Store          store.Store
-	UpstreamURL    *url.URL
 	UpstreamClient *http.Client
 	Telemetry      *observability.Telemetry
-	// ApprovedTools turns on the check of the upstream's tools. It needs a
-	// ToolClient, or every call is refused.
-	ApprovedTools *tools.Approved
-	ToolClient    *tools.Client
 	// SessionKeys are for the IDs of MCP sessions. The first one signs, the others are
 	// only accepted. Without a key, the gateway uses a random one, and clients have to
 	// start a new session if they reach another gateway.
 	SessionKeys [][]byte
+}
+
+// MCPServer is an MCP server behind the gateway, with everything that applies only to it.
+type MCPServer struct {
+	// Name is the last part of its address at the gateway. It is empty if the gateway
+	// has only one.
+	Name string
+	// Address is what clients call, and the audience of the tokens.
+	Address string
+	Policy  *policy.Policy
+	Auth    *policy.Authenticator
+	// URL is where the gateway reaches the server.
+	URL *url.URL
+	// ApprovedTools turns on the check of the server's tools. It needs a
+	// ToolClient, or every call is refused.
+	ApprovedTools *tools.Approved
+	ToolClient    *tools.Client
+	// TrialMode lets calls through that the policy forbids, and records them.
+	TrialMode bool
 }
 
 // Server owns the HTTP server lifecycle and its handlers.
@@ -64,8 +77,15 @@ type Server struct {
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
 	deps            Dependencies
+	proxies         []*proxy
+}
 
-	trialMode bool // calls that the policy forbids go through and are recorded
+// proxy handles the requests for one MCP server. Proxies have no lock or queue in common,
+// so a server that is slow or down does not hold up the others.
+type proxy struct {
+	MCPServer
+	deps   Dependencies
+	logger *slog.Logger
 
 	toolCheck        *toolCheck
 	toolCheckTimeout time.Duration
@@ -82,21 +102,12 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		logger:          logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
 		deps:            deps,
-		trialMode:       cfg.TrialMode,
-		toolCheck:       newToolCheck(),
-		// The part of the time for an answer that the call itself cannot use.
-		toolCheckTimeout: cfg.HTTP.WriteTimeout - cfg.UpstreamTimeout,
-		sessions:         deps.SessionKeys,
 	}
-	if len(srv.sessions) == 0 {
+	sessions := sessionSigner(deps.SessionKeys)
+	if len(sessions) == 0 {
 		key := make([]byte, sha256.Size)
 		_, _ = rand.Read(key) // never fails
-		srv.sessions = sessionSigner{key}
-	}
-
-	deps.Telemetry.TrialMode(cfg.TrialMode)
-	if cfg.TrialMode {
-		logger.Warn("TRIAL MODE: the policy does not protect anything yet; calls that it forbids go through and are recorded as mcp.tool.would_deny")
+		sessions = sessionSigner{key}
 	}
 
 	mux := http.NewServeMux()
@@ -105,10 +116,18 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 	if deps.OAuth != nil {
 		deps.OAuth.Register(mux)
 	}
-	if mcpDependenciesReady(deps) {
-		mux.Handle("POST /mcp", srv.requireOwnOrigin(cfg.Audience, deps.Auth.Require(http.HandlerFunc(srv.handleMCP))))
-	} else {
+	if !mcpDependenciesReady(deps) {
 		mux.HandleFunc("POST /mcp", srv.handleMCPUnavailable)
+	} else {
+		for _, mcpServer := range deps.MCPServers {
+			path := "/mcp"
+			if mcpServer.Name != "" {
+				path += "/" + mcpServer.Name
+			}
+			p := newProxy(cfg, logger, deps, mcpServer, sessions)
+			srv.proxies = append(srv.proxies, p)
+			mux.Handle("POST "+path, p.requireOwnOrigin(p.Auth.Require(http.HandlerFunc(p.handleMCP))))
+		}
 	}
 
 	var handler http.Handler = mux
@@ -129,9 +148,33 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 	return srv
 }
 
+func newProxy(cfg config.Config, logger *slog.Logger, deps Dependencies, mcpServer MCPServer, sessions sessionSigner) *proxy {
+	if mcpServer.Name != "" {
+		logger = logger.With("server", mcpServer.Name)
+	}
+	if mcpServer.TrialMode {
+		logger.Warn("TRIAL MODE: the policy does not protect anything yet; calls that it forbids go through and are recorded as mcp.tool.would_deny")
+	}
+	deps.Telemetry = deps.Telemetry.ForServer(mcpServer.Name)
+	deps.Telemetry.TrialMode(mcpServer.TrialMode)
+	return &proxy{
+		MCPServer: mcpServer,
+		deps:      deps,
+		logger:    logger,
+		toolCheck: newToolCheck(),
+		// The part of the time for an answer that the call itself cannot use.
+		toolCheckTimeout: cfg.HTTP.WriteTimeout - cfg.UpstreamTimeout,
+		sessions:         sessions,
+	}
+}
+
 func mcpDependenciesReady(deps Dependencies) bool {
-	return deps.Policy != nil && deps.Auth != nil && deps.Decoder != nil &&
-		deps.Limiter != nil && deps.Redactor != nil && deps.Audit != nil
+	for _, mcpServer := range deps.MCPServers {
+		if mcpServer.Policy == nil || mcpServer.Auth == nil {
+			return false
+		}
+	}
+	return len(deps.MCPServers) > 0 && deps.Decoder != nil && deps.Limiter != nil && deps.Redactor != nil && deps.Audit != nil
 }
 
 // Handler returns the HTTP handler chain, primarily for tests and embedding.

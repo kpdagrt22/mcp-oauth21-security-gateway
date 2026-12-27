@@ -32,14 +32,16 @@ func gatherMetrics(t *testing.T, metrics *Metrics) string {
 // Without a value from before, an alert cannot see the first event.
 func TestCountersExistBeforeTheFirstEvent(t *testing.T) {
 	t.Parallel()
-	body := gatherMetrics(t, NewMetrics())
+	metrics := NewMetrics()
+	NewTelemetry(metrics, nil, nil).ForServer("")
+	body := gatherMetrics(t, metrics)
 	for _, expected := range []string{
 		`gateway_oauth_events_total{event="refresh_reuse_detected"} 0`,
 		`gateway_oauth_events_total{event="rejected"} 0`,
 		`gateway_oauth_rejections_total{reason="access_denied"} 0`,
 		`gateway_oauth_rejections_total{reason="invalid_grant"} 0`,
-		`gateway_mcp_decisions_total{decision="deny"} 0`,
-		`gateway_mcp_decisions_total{decision="rate_limited"} 0`,
+		`gateway_mcp_decisions_total{decision="deny",server=""} 0`,
+		`gateway_mcp_decisions_total{decision="rate_limited",server=""} 0`,
 		`gateway_audit_operations_total{operation="encrypt",outcome="error"} 0`,
 		`gateway_audit_operations_total{operation="persist",outcome="error"} 0`,
 	} {
@@ -70,9 +72,9 @@ func TestMetricsBoundedLabelsAndSeries(t *testing.T) {
 	metrics.OAuthRejected("invalid_grant")
 	metrics.OAuthRejected("bob@example.com")
 	for _, decision := range []string{"allow", "deny", "method_denied", "rate_limited", "would_deny", "invalid_request", "upstream_error"} {
-		metrics.MCPDecision(decision)
+		metrics.MCPDecision("", decision)
 	}
-	metrics.MCPDecision("agent-123")
+	metrics.MCPDecision("", "agent-123")
 	metrics.AuditOperation("encrypt", "success")
 	metrics.AuditOperation("persist", "error")
 	metrics.AuditOperation("raw-operation", "raw-outcome")
@@ -95,14 +97,14 @@ func TestMetricsBoundedLabelsAndSeries(t *testing.T) {
 		`gateway_oauth_events_total{event="other"} 1`,
 		`gateway_oauth_rejections_total{reason="invalid_grant"} 1`,
 		`gateway_oauth_rejections_total{reason="other"} 1`,
-		`gateway_mcp_decisions_total{decision="allow"} 1`,
-		`gateway_mcp_decisions_total{decision="deny"} 1`,
-		`gateway_mcp_decisions_total{decision="method_denied"} 1`,
-		`gateway_mcp_decisions_total{decision="rate_limited"} 1`,
-		`gateway_mcp_decisions_total{decision="would_deny"} 1`,
-		`gateway_mcp_decisions_total{decision="invalid_request"} 1`,
-		`gateway_mcp_decisions_total{decision="upstream_error"} 1`,
-		`gateway_mcp_decisions_total{decision="other"} 1`,
+		`gateway_mcp_decisions_total{decision="allow",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="deny",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="method_denied",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="rate_limited",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="would_deny",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="invalid_request",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="upstream_error",server=""} 1`,
+		`gateway_mcp_decisions_total{decision="other",server=""} 1`,
 		`gateway_audit_operations_total{operation="encrypt",outcome="success"} 1`,
 		`gateway_audit_operations_total{operation="persist",outcome="error"} 1`,
 		`gateway_audit_operations_total{operation="other",outcome="other"} 1`,
@@ -130,7 +132,7 @@ func TestMetricsConcurrentIncrements(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			metrics.ObserveHTTP(http.MethodPost, "mcp", http.StatusOK, time.Millisecond)
-			metrics.MCPDecision("allow")
+			metrics.MCPDecision("", "allow")
 			metrics.AuditOperation("persist", "success")
 		}()
 	}
@@ -138,7 +140,7 @@ func TestMetricsConcurrentIncrements(t *testing.T) {
 	body := gatherMetrics(t, metrics)
 	for _, expected := range []string{
 		`gateway_http_requests_total{method="POST",route="mcp",status_class="2xx"} 100`,
-		`gateway_mcp_decisions_total{decision="allow"} 100`,
+		`gateway_mcp_decisions_total{decision="allow",server=""} 100`,
 		`gateway_audit_operations_total{operation="persist",outcome="success"} 100`,
 	} {
 		if !strings.Contains(body, expected) {
@@ -153,7 +155,7 @@ func TestMetricsNilSafety(t *testing.T) {
 	metrics.ObserveHTTP("GET", "healthz", 200, time.Millisecond)
 	metrics.OAuthEvent("authorize")
 	metrics.OAuthRejected("invalid_grant")
-	metrics.MCPDecision("allow")
+	metrics.MCPDecision("", "allow")
 	metrics.AuditOperation("encrypt", "success")
 	if metrics.Registry() != nil {
 		t.Error("nil Metrics.Registry() should be nil")

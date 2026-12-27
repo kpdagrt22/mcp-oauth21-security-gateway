@@ -21,7 +21,6 @@ func TestNewServiceValidation(t *testing.T) {
 	}
 	validCfg := ServiceConfig{
 		Issuer:          testIssuer,
-		Audience:        testAudience,
 		AccessTokenTTL:  testTTLAccess,
 		RefreshTokenTTL: testTTLRefresh,
 		AuthCodeTTL:     testTTLCode,
@@ -29,7 +28,7 @@ func TestNewServiceValidation(t *testing.T) {
 	validDeps := func() ServiceDependencies {
 		return ServiceDependencies{
 			Store:     newTestEnvForDeps(t),
-			Agents:    newTestCatalog(),
+			Resources: []Resource{{Address: testAudience, Agents: newTestCatalog()}},
 			JWT:       jwtManager,
 			Approvers: newTestApprovers(t),
 			Auditor:   &recordingAuditor{},
@@ -41,12 +40,16 @@ func TestNewServiceValidation(t *testing.T) {
 		mutate func(*ServiceConfig, *ServiceDependencies)
 	}{
 		{name: "missing issuer", mutate: func(c *ServiceConfig, _ *ServiceDependencies) { c.Issuer = "" }},
-		{name: "missing audience", mutate: func(c *ServiceConfig, _ *ServiceDependencies) { c.Audience = " " }},
+		{name: "missing resource", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Resources = nil }},
+		{name: "missing address", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Resources[0].Address = " " }},
+		{name: "same address twice", mutate: func(_ *ServiceConfig, d *ServiceDependencies) {
+			d.Resources = append(d.Resources, d.Resources[0])
+		}},
 		{name: "short access TTL", mutate: func(c *ServiceConfig, _ *ServiceDependencies) { c.AccessTokenTTL = 0 }},
 		{name: "short refresh TTL", mutate: func(c *ServiceConfig, _ *ServiceDependencies) { c.RefreshTokenTTL = 500 * time.Millisecond }},
 		{name: "short code TTL", mutate: func(c *ServiceConfig, _ *ServiceDependencies) { c.AuthCodeTTL = 0 }},
 		{name: "missing store", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Store = nil }},
-		{name: "missing agents", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Agents = nil }},
+		{name: "missing agents", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Resources[0].Agents = nil }},
 		{name: "missing JWT manager", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.JWT = nil }},
 		{name: "missing approvers", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Approvers = nil }},
 		{name: "missing auditor", mutate: func(_ *ServiceConfig, d *ServiceDependencies) { d.Auditor = nil }},

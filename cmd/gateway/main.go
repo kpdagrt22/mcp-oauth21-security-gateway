@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -65,6 +64,7 @@ func main() {
 		checkPolicy = true
 		return nil
 	})
+	checkServers := flag.String("check-servers", "", "validate the specified `file` with a list of MCP servers, their policies and approved tools, and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
@@ -84,6 +84,14 @@ func main() {
 	}
 	if checkPolicy {
 		if _, err := policy.LoadFile(policyPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *checkServers != "" {
+		if _, err := loadMCPServers(config.Config{ServersPath: *checkServers}, slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -135,13 +143,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		logger,
 	)
 
-	policyEngine, err := policy.LoadFile(cfg.PolicyPath)
-	if err != nil {
-		return fmt.Errorf("load policy: %w", err)
-	}
-	policyEngine.WithTelemetry(telemetry)
-
-	approvedTools, err := loadApprovedTools(cfg.ToolsPath, policyEngine, logger)
+	mcpServers, err := loadMCPServers(cfg, logger)
 	if err != nil {
 		return err
 	}
@@ -186,7 +188,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("initialize JSON-RPC decoder: %w", err)
 	}
 
-	approvers, err := resolveApprovers(cfg, policyEngine, logger)
+	approvers, err := resolveApprovers(cfg, mcpServers, logger)
 	if err != nil {
 		return err
 	}
@@ -194,21 +196,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	clients, err := resolveClients(cfg, policyEngine, logger)
+	clients, err := resolveClients(cfg, mcpServers, logger)
 	if err != nil {
 		return err
 	}
 	go clients.Check(ctx)
+	resources := make([]oauth.Resource, 0, len(mcpServers))
+	for _, mcpServer := range mcpServers {
+		resources = append(resources, oauth.Resource{Address: mcpServer.Address, Agents: mcpServer.Policy, TrialMode: mcpServer.TrialMode})
+	}
 	oauthService, err := oauth.NewService(oauth.ServiceConfig{
 		Issuer:          cfg.OAuthIssuer,
-		Audience:        cfg.Audience,
 		AccessTokenTTL:  cfg.AccessTokenTTL,
 		RefreshTokenTTL: cfg.RefreshTokenTTL,
 		AuthCodeTTL:     cfg.AuthCodeTTL,
-		TrialMode:       cfg.TrialMode,
 	}, oauth.ServiceDependencies{
 		Store:     persistence,
-		Agents:    policyEngine,
+		Resources: resources,
 		JWT:       jwtManager,
 		Approvers: approvers,
 		Company:   company,
@@ -225,43 +229,36 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("initialize OAuth handler: %w", err)
 	}
 
-	authenticator, err := policy.NewAuthenticator(policyEngine, jwtManager, persistence, cfg.Audience)
-	if err != nil {
-		return fmt.Errorf("initialize authenticator: %w", err)
-	}
-	authenticator.WithTelemetry(telemetry)
-
-	var upstreamURL *url.URL
-	if cfg.UpstreamMCPURL != "" {
-		parsed, parseErr := url.Parse(cfg.UpstreamMCPURL)
-		if parseErr != nil {
-			return fmt.Errorf("parse upstream MCP URL: %w", parseErr)
-		}
-		upstreamURL = parsed
-	}
-
 	upstreamClient := server.NewUpstreamHTTPClient(cfg.UpstreamTimeout)
+	for i := range mcpServers {
+		mcpServer := &mcpServers[i]
+		serverTelemetry := telemetry.ForServer(mcpServer.Name)
+		mcpServer.Policy.WithTelemetry(serverTelemetry)
+		mcpServer.Auth, err = policy.NewAuthenticator(mcpServer.Policy, jwtManager, persistence, mcpServer.Address)
+		if err != nil {
+			return fmt.Errorf("initialize authenticator: %w", err)
+		}
+		mcpServer.Auth.WithTelemetry(serverTelemetry)
+		if mcpServer.URL != nil {
+			mcpServer.ToolClient = &tools.Client{
+				HTTP: upstreamClient, URL: mcpServer.URL.String(), Version: version, MaxBytes: cfg.MaxRequestBytes,
+			}
+		}
+	}
+
 	// Only PostgreSQL has one. The store in memory is for a single gateway.
 	sharedCounter, _ := persistence.(guardrails.SharedCounter)
 	deps := server.Dependencies{
 		OAuth:          oauthHandler,
-		Policy:         policyEngine,
-		Auth:           authenticator,
+		MCPServers:     mcpServers,
 		Decoder:        decoder,
 		Limiter:        guardrails.NewLimiter(sharedCounter, logger),
 		Redactor:       redactor,
 		Audit:          auditRecorder,
 		Store:          persistence,
-		UpstreamURL:    upstreamURL,
 		UpstreamClient: upstreamClient,
 		Telemetry:      telemetry,
-		ApprovedTools:  approvedTools,
 		SessionKeys:    deriveKeys("mcp-session-key", jwtSeeds),
-	}
-	if upstreamURL != nil {
-		deps.ToolClient = &tools.Client{
-			HTTP: upstreamClient, URL: cfg.UpstreamMCPURL, Version: version, MaxBytes: cfg.MaxRequestBytes,
-		}
 	}
 	srv := server.New(cfg, logger, deps)
 	metricsSrv := server.NewMetricsServer(cfg, metrics.Handler(), logger)
@@ -273,14 +270,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		"metrics_address", cfg.MetricsAddr,
 		"otel_endpoint_configured", cfg.OTELEndpoint != "",
 		"oauth_issuer", cfg.OAuthIssuer,
-		"audience", cfg.Audience,
 		"store", storeKind(cfg),
-		"upstream_configured", upstreamURL != nil,
-		"tools_need_approval", approvedTools != nil,
-		"trial_mode", cfg.TrialMode,
 		"other_signing_keys", len(cfg.JWTOtherKeys),
 		"other_audit_keys", len(cfg.TraceOtherKeys),
 	)
+
+	for _, mcpServer := range mcpServers {
+		logger.Info("MCP server",
+			"server", mcpServer.Name,
+			"audience", mcpServer.Address,
+			"upstream_configured", mcpServer.URL != nil,
+			"tools_need_approval", mcpServer.ApprovedTools != nil,
+			"trial_mode", mcpServer.TrialMode,
+		)
+	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -386,7 +389,7 @@ func resolveJWTSeed(cfg config.Config, logger *slog.Logger) ([]byte, error) {
 	return seed, nil
 }
 
-func resolveApprovers(cfg config.Config, agents oauth.AgentCatalog, logger *slog.Logger) (*oauth.Approvers, error) {
+func resolveApprovers(cfg config.Config, mcpServers []server.MCPServer, logger *slog.Logger) (*oauth.Approvers, error) {
 	parse := oauth.ParseApprovers
 	if cfg.OIDC.Issuer != "" {
 		parse = oauth.ParseCompanyApprovers
@@ -400,20 +403,20 @@ func resolveApprovers(cfg config.Config, agents oauth.AgentCatalog, logger *slog
 		logger.Warn("GATEWAY_APPROVERS is empty; nobody can approve an authorization request")
 	}
 	for _, agentID := range approvable {
-		if _, _, ok := agents.AgentForToken(agentID); !ok {
+		if !hasAgent(mcpServers, agentID) {
 			return nil, fmt.Errorf("GATEWAY_APPROVERS lists agent %q, which is not in the policy", agentID)
 		}
 	}
 	return approvers, nil
 }
 
-func resolveClients(cfg config.Config, agents oauth.AgentCatalog, logger *slog.Logger) (*oauth.ListedClients, error) {
+func resolveClients(cfg config.Config, mcpServers []server.MCPServer, logger *slog.Logger) (*oauth.ListedClients, error) {
 	clients, err := oauth.ParseListedClients(cfg.Clients, logger)
 	if err != nil {
 		return nil, fmt.Errorf("load GATEWAY_CLIENTS: %w", err)
 	}
 	for _, agentID := range clients.Agents() {
-		if _, _, ok := agents.AgentForToken(agentID); !ok {
+		if !hasAgent(mcpServers, agentID) {
 			return nil, fmt.Errorf("GATEWAY_CLIENTS lists agent %q, which is not in the policy", agentID)
 		}
 	}

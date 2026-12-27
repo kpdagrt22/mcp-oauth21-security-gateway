@@ -31,7 +31,7 @@ func TestMCPEventStreamAndSession(t *testing.T) {
 		_, _ = w.Write([]byte("data:\n\ndata: " + response + "\n\n"))
 	})
 	body := toolCallBody(t, 1, "tickets.read", map[string]any{"tenant": "acme-dev"})
-	session := env.server.sessions.sign("session-1", "family-1")
+	session := env.proxy().sessions.sign("session-1", "family-1")
 	rec := env.postWith(t, body, http.Header{
 		"Mcp-Session-Id":       {session},
 		"MCP-Protocol-Version": {"2026-07-28"},
@@ -150,9 +150,9 @@ func TestMCPOrigin(t *testing.T) {
 
 	env := newMCPTestEnv(t, nil, 4096, nil)
 	for origin, want := range map[string]int{
-		"http://localhost:8080": http.StatusOK,
-		"https://evil.example":  http.StatusForbidden,
-		"null":                  http.StatusForbidden,
+		strings.TrimSuffix(mcpTestAudience, "/mcp"): http.StatusOK,
+		"https://evil.example":                      http.StatusForbidden,
+		"null":                                      http.StatusForbidden,
 	} {
 		rec := env.postWith(t, rpcBody(t, 1, "ping", nil), http.Header{"Origin": {origin}})
 		if rec.Code != want {

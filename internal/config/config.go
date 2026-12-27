@@ -28,6 +28,7 @@ const (
 	envDatabaseURL          = "GATEWAY_DATABASE_URL"
 	envPolicyPath           = "GATEWAY_POLICY_PATH"
 	envToolsPath            = "GATEWAY_TOOLS_PATH"
+	envServersPath          = "GATEWAY_SERVERS_PATH"
 	envTrialMode            = "GATEWAY_TRIAL_MODE"
 	envOAuthIssuer          = "GATEWAY_OAUTH_ISSUER"
 	envAudience             = "GATEWAY_AUDIENCE"
@@ -87,6 +88,9 @@ type Config struct {
 	DatabaseURL string
 	PolicyPath  string
 	ToolsPath   string
+	// ServersPath is a file with several MCP servers, for LoadServers. It replaces
+	// PolicyPath, ToolsPath and UpstreamMCPURL.
+	ServersPath string
 	// TrialMode lets calls through that the policy forbids, and records them.
 	TrialMode     bool
 	OAuthIssuer   string
@@ -186,6 +190,7 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envDatabaseURL, &cfg.DatabaseURL)
 	setString(envPolicyPath, &cfg.PolicyPath)
 	setString(envToolsPath, &cfg.ToolsPath)
+	setString(envServersPath, &cfg.ServersPath)
 	setString(envOAuthIssuer, &cfg.OAuthIssuer)
 	setString(envAudience, &cfg.Audience)
 	setString(envJWTPrivateKey, &cfg.JWTPrivateKey)
@@ -332,7 +337,7 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("%s must not be empty", envOTELServiceName))
 	}
 
-	if strings.TrimSpace(c.PolicyPath) == "" {
+	if strings.TrimSpace(c.PolicyPath) == "" && c.ServersPath == "" {
 		errs = append(errs, fmt.Errorf("%s must not be empty", envPolicyPath))
 	}
 	if err := validateAbsoluteHTTPURL(c.OAuthIssuer); err != nil {
@@ -345,6 +350,10 @@ func (c Config) Validate() error {
 		if err := validateAbsoluteHTTPURL(c.UpstreamMCPURL); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", envUpstreamMCPURL, err))
 		}
+	}
+	if c.ServersPath != "" && (c.UpstreamMCPURL != "" || c.ToolsPath != "" || c.PolicyPath != "" && c.PolicyPath != defaultPolicyPath) {
+		// Somebody could think that this policy applies.
+		errs = append(errs, fmt.Errorf("%s has the settings of each MCP server, so %s, %s and %s cannot be set too", envServersPath, envUpstreamMCPURL, envPolicyPath, envToolsPath))
 	}
 	errs = append(errs, c.validateOIDC()...)
 	if c.UpstreamTimeout <= 0 {
@@ -430,8 +439,8 @@ func (c Config) Validate() error {
 		if c.Approvers == "" {
 			errs = append(errs, fmt.Errorf("%s is required in %s", envApprovers, c.Environment))
 		}
-		if c.UpstreamMCPURL == "" {
-			errs = append(errs, fmt.Errorf("%s is required in %s", envUpstreamMCPURL, c.Environment))
+		if c.UpstreamMCPURL == "" && c.ServersPath == "" {
+			errs = append(errs, fmt.Errorf("%s or %s is required in %s", envUpstreamMCPURL, envServersPath, c.Environment))
 		}
 		if c.OAuthIssuer == defaultOAuthIssuer {
 			errs = append(errs, fmt.Errorf("%s must be explicitly configured in %s", envOAuthIssuer, c.Environment))

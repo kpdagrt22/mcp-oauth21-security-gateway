@@ -105,11 +105,12 @@ func (l *Limiter) pause(ctx context.Context, cause error) {
 	l.logger.WarnContext(ctx, "the database does not count the calls for the rate limits, so each gateway counts only its own for now", "error", cause)
 }
 
-// RateLimitKey names the bucket for the scope in the policy.
-func RateLimitKey(scope, agentID, toolName string) string {
-	names := []string{"agent", agentID, toolName}
+// RateLimitKey names the bucket for the scope in the policy. The address is the one of
+// the MCP server: another one can have a tool with the same name.
+func RateLimitKey(address, scope, agentID, toolName string) string {
+	names := []string{address, "agent", agentID, toolName}
 	if scope == "tool" {
-		names = []string{"tool", toolName}
+		names = []string{address, "tool", toolName}
 	}
 	key, _ := json.Marshal(names) // strings always work
 	return string(key)

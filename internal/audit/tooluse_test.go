@@ -29,14 +29,18 @@ func TestToolUse(t *testing.T) {
 	call(december, "mcp.tool.denied", "triage", "tickets.update")
 	call(december, "mcp.tool.rate_limited", "triage", "tickets.update")
 	call(december, "mcp.lifecycle.completed", "triage", "")
+	if err := at(t, seed, st, december).Record(context.Background(), "mcp.tool.completed", "triage", map[string]any{"tool": "tickets.read", "server": "archive"}); err != nil {
+		t.Fatal(err)
+	}
 
 	noProblem := func(eventID string, err error) { t.Errorf("record %s: %v", eventID, err) }
 	billing := map[AgentTool]ToolUse{
-		{"billing", "tickets.read"}:   {Calls: 1, Last: december},
-		{"billing", "billing.refund"}: {Calls: 2, Last: december.Add(2 * time.Hour)},
+		{"", "billing", "tickets.read"}:   {Calls: 1, Last: december},
+		{"", "billing", "billing.refund"}: {Calls: 2, Last: december.Add(2 * time.Hour)},
 	}
 	all := maps.Clone(billing)
-	all[AgentTool{"triage", "tickets.read"}] = ToolUse{Calls: 2, Last: december.Add(time.Hour)}
+	all[AgentTool{"", "triage", "tickets.read"}] = ToolUse{Calls: 2, Last: december.Add(time.Hour)}
+	all[AgentTool{"archive", "triage", "tickets.read"}] = ToolUse{Calls: 1, Last: december}
 	for agent, want := range map[string]map[AgentTool]ToolUse{"": all, "billing": billing, "other": {}} {
 		if got, err := seed.ToolUse(context.Background(), december, agent, noProblem); err != nil || !maps.Equal(got, want) {
 			t.Errorf("ToolUse(%q) = %v, %v, want %v", agent, got, err, want)

@@ -32,8 +32,17 @@ const (
 
 // testGateway is a complete gateway with its own database schema.
 type testGateway struct {
-	t   *testing.T
-	url string
+	t      *testing.T
+	url    string
+	server string // the path of the MCP server, if there are several
+}
+
+// address is the one of the MCP server for clients.
+func (g *testGateway) address() string { return g.url + "/mcp" + g.server }
+
+// at selects one of several MCP servers.
+func (g *testGateway) at(server string) *testGateway {
+	return &testGateway{t: g.t, url: g.url, server: "/" + server}
 }
 
 func startTestGateway(t *testing.T) *testGateway {
@@ -100,7 +109,7 @@ func startTestGatewayWith(t *testing.T, settings map[string]string) *testGateway
 	defer persistence.Close()
 	if err := persistence.CreateClient(ctx, store.Client{
 		ID: "test-client", Name: "Test client", AgentID: "support-triage", Enabled: true,
-		RedirectURIs: []string{testCallback}, AllowedAudiences: []string{gateway.url + "/mcp"},
+		RedirectURIs: []string{testCallback}, AllowedAudiences: []string{gateway.address(), gateway.at("tickets").address(), gateway.at("archive").address()},
 		AllowedScopes: []string{"mcp:tools:read"},
 	}); err != nil {
 		t.Fatal(err)
@@ -176,7 +185,7 @@ func (g *testGateway) approve() string {
 	g.t.Helper()
 	challenge := sha256.Sum256([]byte(testVerifier))
 	status, header, body := g.postForm("/oauth/authorize", url.Values{
-		"response_type": {"code"}, "client_id": {"test-client"}, "redirect_uri": {testCallback}, "resource": {g.url + "/mcp"},
+		"response_type": {"code"}, "client_id": {"test-client"}, "redirect_uri": {testCallback}, "resource": {g.address()},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 		"username": {"alice"}, "password": {"correct horse battery staple"}, "decision": {"approve"},
 	})
@@ -221,7 +230,7 @@ func (g *testGateway) signIn() testTokens {
 
 func (g *testGateway) callTool(tokens testTokens) int {
 	g.t.Helper()
-	req, err := http.NewRequest(http.MethodPost, g.url+"/mcp", strings.NewReader(
+	req, err := http.NewRequest(http.MethodPost, g.address(), strings.NewReader(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tickets.read","arguments":{"tenant":"acme-dev"}}}`))
 	if err == nil {
 		req.Header.Set("Authorization", "Bearer "+tokens.Access)

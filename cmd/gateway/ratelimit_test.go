@@ -3,30 +3,14 @@ package main
 import (
 	"encoding/base64"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 )
 
 // TestGatewaysShareRateLimits calls one gateway and then the other one, like an agent
 // behind a load balancer. The limit is 5 calls for both together.
 func TestGatewaysShareRateLimits(t *testing.T) {
-	example, err := os.ReadFile("../../configs/policy.example.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, rest, _ := strings.Cut(string(example), `"rateLimit": {`) // of tickets.read, the first tool
-	_, after, found := strings.Cut(rest, "}")
-	limited := before + `"rateLimit": {"requests": 5, "windowSeconds": 3600, "scope": "agent"}` + after
-	path := filepath.Join(t.TempDir(), "policy.json")
-	//nolint:gosec // The path is a new folder of the test.
-	if err := os.WriteFile(path, []byte(limited), 0o600); err != nil || !found {
-		t.Fatalf("write policy: %v, limit found = %t", err, found)
-	}
-
 	one := startTestGatewayWith(t, map[string]string{
-		"GATEWAY_POLICY_PATH":     path,
+		"GATEWAY_POLICY_PATH":     examplePolicy(t, `"requests": 5, "windowSeconds": 3600, "scope": "agent"`),
 		"GATEWAY_JWT_PRIVATE_KEY": base64.RawURLEncoding.EncodeToString(make([]byte, 32)), // the same for all gateways
 	})
 	startNext := func() *testGateway {

@@ -238,14 +238,12 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 	authenticator.WithTelemetry(telemetry)
 
 	deps := Dependencies{
-		Policy:         pol,
-		Auth:           authenticator,
+		MCPServers:     []MCPServer{{Address: mcpTestAudience, Policy: pol, Auth: authenticator, URL: upstreamURL}},
 		Decoder:        decoder,
 		Limiter:        limiter,
 		Redactor:       redactor,
 		Audit:          recorder,
 		Store:          authedStore,
-		UpstreamURL:    upstreamURL,
 		UpstreamClient: NewUpstreamHTTPClient(2 * time.Second),
 		Telemetry:      telemetry,
 	}
@@ -265,6 +263,9 @@ func newMCPTestEnv(t *testing.T, policyJSON []byte, maxBytes int64, upstreamHand
 		upstreamURL:    upstreamURL,
 	}
 }
+
+// proxy returns the one of the only MCP server.
+func (e *mcpTestEnv) proxy() *proxy { return e.server.proxies[0] }
 
 func (e *mcpTestEnv) token(t *testing.T, mutate func(*oauth.Claims)) string {
 	t.Helper()
@@ -731,7 +732,7 @@ func TestMCPToolRateLimit(t *testing.T) {
 	if _, ok := trace["retry_after_seconds"].(float64); !ok {
 		t.Errorf("retry_after_seconds missing or wrong type: %+v", trace["retry_after_seconds"])
 	}
-	if metricsBody := env.metricsText(t); !strings.Contains(metricsBody, `gateway_mcp_decisions_total{decision="rate_limited"} 1`) {
+	if metricsBody := env.metricsText(t); !strings.Contains(metricsBody, `gateway_mcp_decisions_total{decision="rate_limited",server=""} 1`) {
 		t.Errorf("metrics missing rate_limited decision:\n%s", metricsBody)
 	}
 }
@@ -845,7 +846,7 @@ func TestMCPUpstreamFailuresAndAuditFailures(t *testing.T) {
 	t.Run("upstream not configured", func(t *testing.T) {
 		t.Parallel()
 		env := newMCPTestEnv(t, nil, 4096, nil)
-		env.server.deps.UpstreamURL = nil
+		env.proxy().URL = nil
 		rec := env.post(t, env.token(t, nil), rpcBody(t, 1, "ping", nil))
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503; body=%q", rec.Code, rec.Body.String())
@@ -907,7 +908,7 @@ func TestMCPUpstreamFailuresAndAuditFailures(t *testing.T) {
 			time.Sleep(150 * time.Millisecond)
 			defaultUpstreamResponse(w, []byte(`{"id":1}`))
 		})
-		env.server.deps.UpstreamClient.Timeout = 30 * time.Millisecond
+		env.proxy().deps.UpstreamClient.Timeout = 30 * time.Millisecond
 		rec := env.post(t, env.token(t, nil), rpcBody(t, 1, "ping", nil))
 		if rec.Code != http.StatusGatewayTimeout {
 			t.Fatalf("status = %d, want 504; body=%q", rec.Code, rec.Body.String())

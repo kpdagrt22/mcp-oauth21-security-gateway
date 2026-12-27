@@ -18,11 +18,25 @@ type Telemetry struct {
 	Metrics *Metrics
 	Tracer  trace.Tracer
 	Logger  *slog.Logger
+
+	server string // see ForServer
 }
 
 // NewTelemetry constructs a Telemetry bundle.
 func NewTelemetry(metrics *Metrics, tracer trace.Tracer, logger *slog.Logger) *Telemetry {
 	return &Telemetry{Metrics: metrics, Tracer: tracer, Logger: logger}
+}
+
+// ForServer returns the instrumentation for one MCP server. The name must come from the
+// settings, because it is a label of metrics.
+func (t *Telemetry) ForServer(name string) *Telemetry {
+	if t == nil {
+		return nil
+	}
+	forServer := *t
+	forServer.server = name
+	t.Metrics.startServer(name)
+	return &forServer
 }
 
 // Start begins a span when tracing is configured; otherwise it returns the
@@ -67,7 +81,7 @@ func (t *Telemetry) MCPDecision(decision string) {
 	if t == nil {
 		return
 	}
-	t.Metrics.MCPDecision(decision)
+	t.Metrics.MCPDecision(t.server, decision)
 }
 
 // AuditOperation increments the bounded audit operation counter.
@@ -83,7 +97,7 @@ func (t *Telemetry) ToolsNotApproved(change string, count int) {
 	if t == nil {
 		return
 	}
-	t.Metrics.ToolsNotApproved(change, count)
+	t.Metrics.ToolsNotApproved(t.server, change, count)
 }
 
 // TrialMode sets the gauge that shows whether forbidden calls go through.
@@ -91,7 +105,7 @@ func (t *Telemetry) TrialMode(on bool) {
 	if t == nil {
 		return
 	}
-	t.Metrics.TrialMode(on)
+	t.Metrics.TrialMode(t.server, on)
 }
 
 // ExtractTraceContext extracts W3C trace context from HTTP headers.

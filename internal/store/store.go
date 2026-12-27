@@ -134,6 +134,7 @@ type Session struct {
 	ID          string
 	AgentID     string
 	ClientID    string
+	Audience    string // the address of the MCP server
 	ApprovedBy  string // empty before version 0.3.0
 	Since       time.Time
 	LastRefresh time.Time

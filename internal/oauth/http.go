@@ -46,19 +46,12 @@ func (h *Handler) HandleMetadata(w http.ResponseWriter, _ *http.Request) {
 }
 
 // HandleProtectedResourceMetadata serves RFC 9728 metadata for the MCP
-// endpoint, both at the path derived from its URL and at the root.
+// endpoint at the path derived from its URL, and also at the root if there is only one.
 func (h *Handler) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
-	metadata := h.svc.ProtectedResourceMetadata()
-	if r.URL.Path != protectedResourcePath {
-		canonical, err := ProtectedResourceMetadataURL(metadata.Resource)
-		if err != nil {
-			h.writeError(w, err)
-			return
-		}
-		if parsed, err := url.Parse(canonical); err != nil || parsed.Path != r.URL.Path {
-			http.NotFound(w, r)
-			return
-		}
+	metadata, ok := h.svc.ProtectedResourceMetadata(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
 	}
 	writeMetadata(w, metadata)
 }

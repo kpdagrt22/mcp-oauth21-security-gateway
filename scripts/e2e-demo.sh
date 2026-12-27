@@ -246,8 +246,8 @@ for series in \
   'gateway_oauth_events_total{event="refresh_rotated"} 1' \
   'gateway_oauth_events_total{event="refresh_reuse_detected"} 1' \
   'gateway_oauth_events_total{event="rejected"} 1' \
-  'gateway_mcp_decisions_total{decision="allow"} 1' \
-  'gateway_mcp_decisions_total{decision="deny"} 1' \
+  'gateway_mcp_decisions_total{decision="allow",server=""} 1' \
+  'gateway_mcp_decisions_total{decision="deny",server=""} 1' \
   'gateway_audit_operations_total{operation="persist",outcome="success"}'; do
   printf '%s\n' "$METRICS_BODY" | grep -Fq "$series" || fail "metrics missing series: $series"
 done

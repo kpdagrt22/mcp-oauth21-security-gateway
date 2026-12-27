@@ -48,7 +48,7 @@ VALUES (
 
 - `agent_id` must exist in the policy file. It decides which tools the client may call.
 - `redirect_uris` must match exactly, except that `http://localhost`, `http://127.0.0.1` and `http://[::1]` accept any port, because desktop clients pick a free one. `localhost` and `127.0.0.1` are different hosts here.
-- `allowed_audiences` must contain the value of `GATEWAY_AUDIENCE`. That is also the URL the client connects to.
+- `allowed_audiences` must contain the value of `GATEWAY_AUDIENCE`. That is also the URL the client connects to. With [several MCP servers](reference.md#several-mcp-servers), list the address of each one that the client may use, for example `https://mcp.example.com/mcp/github`.
 
 To shut a client out later, set `enabled` to `false`. Its access tokens still work until they expire, 15 minutes by default.
 

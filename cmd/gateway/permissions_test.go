@@ -62,12 +62,38 @@ The audit trail in the database only starts on 2026-12-01. Calls before that are
 		{"no trail", "triage", nil, true, "Not used since 2026-09-28: 0 of 1 permissions.\nThe audit trail is empty, so this says nothing yet.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			report := permissionReport{Since: since, TrailStart: test.start, Permissions: listPermissions(policyEngine, used, test.agent)}
+			report := permissionReport{Since: since, TrailStart: test.start, Permissions: listPermissions("", policyEngine, used, test.agent)}
 			var out strings.Builder
 			if err := printPermissions(&out, report, test.unused, false); err != nil || out.String() != test.want {
 				t.Errorf("report = %v\n%s\nwant\n%s", err, out.String(), test.want)
 			}
 		})
+	}
+}
+
+func TestPermissionReportOfSeveralServers(t *testing.T) {
+	policyEngine, err := policy.Load([]byte(permissionsPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
+	used := map[audit.AgentTool]audit.ToolUse{
+		{Agent: "triage", Tool: "tickets.read"}:                    {Calls: 3, Last: last.AddDate(0, 0, -1)}, // before the list of servers
+		{Server: "tickets", Agent: "triage", Tool: "tickets.read"}: {Calls: 2, Last: last},
+	}
+	report := permissionReport{Since: last, TrailStart: &last}
+	for _, server := range []string{"archive", "tickets"} {
+		report.Permissions = append(report.Permissions, listPermissions(server, policyEngine, used, "triage")...)
+	}
+	const want = `SERVER   AGENT   TOOL          CALLS  LAST USED (UTC)
+archive  triage  tickets.read  3      2026-12-23 09:30
+tickets  triage  tickets.read  5      2026-12-24 09:30
+
+Not used since 2026-12-24: 0 of 2 permissions.
+`
+	var out strings.Builder
+	if err := printPermissions(&out, report, false, false); err != nil || out.String() != want {
+		t.Errorf("report = %v\n%s\nwant\n%s", err, out.String(), want)
 	}
 }
 
@@ -106,11 +132,12 @@ func TestPermissionsCommandRefusesBadInput(t *testing.T) {
 	t.Setenv("GATEWAY_POLICY_PATH", "../../configs/policy.example.json")
 	for want, args := range map[string][]string{
 		"GATEWAY_DATABASE_URL and an audit key (GATEWAY_TRACE_KEK or GATEWAY_TRACE_KMS_KEY) are required": nil,
-		`unexpected argument "triage"`:               {"triage"},
-		`the policy has no agent "other"`:            {"-agent", "other"},
-		"-policy or GATEWAY_POLICY_PATH is required": {"-policy", ""},
-		"load policy":            {"-policy", "missing.json"},
-		"use a duration such as": {"-since", "90d"},
+		`unexpected argument "triage"`:                                     {"triage"},
+		`the policy has no agent "other"`:                                  {"-agent", "other"},
+		"-policy, GATEWAY_POLICY_PATH or GATEWAY_SERVERS_PATH is required": {"-policy", ""},
+		"-server needs GATEWAY_SERVERS_PATH":                               {"-server", "github"},
+		"load policy":                                                      {"-policy", "missing.json"},
+		"use a duration such as":                                           {"-since", "90d"},
 	} {
 		if out, err := runCommand(permissionsCommand, args...); err == nil || !strings.Contains(err.Error(), want) || out != "" {
 			t.Errorf("permissions %v = %q, %v, want %q", args, out, err, want)

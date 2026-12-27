@@ -33,13 +33,20 @@ type Auditor interface {
 	Record(ctx context.Context, eventType, agentID string, trace any) error
 }
 
-// ServiceConfig controls issuer, audience, and token lifetimes.
+// ServiceConfig controls issuer and token lifetimes.
 type ServiceConfig struct {
 	Issuer          string
-	Audience        string
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 	AuthCodeTTL     time.Duration
+}
+
+// Resource is an MCP server at the gateway. A token is valid for only one.
+type Resource struct {
+	// Address is what clients ask for, and the audience of the tokens.
+	Address string
+	// Agents are the ones that may use this server.
+	Agents AgentCatalog
 	// TrialMode puts a warning on the approval page, because the agent can do
 	// more than the permissions there say.
 	TrialMode bool
@@ -48,7 +55,7 @@ type ServiceConfig struct {
 // ServiceDependencies are the collaborators required by Service.
 type ServiceDependencies struct {
 	Store     store.OAuthStore
-	Agents    AgentCatalog
+	Resources []Resource
 	JWT       *JWTManager
 	Approvers *Approvers
 	// Company replaces the password sign-in if it is set.
@@ -81,7 +88,7 @@ func oauthError(code, description string) error {
 type Service struct {
 	cfg       ServiceConfig
 	store     store.OAuthStore
-	agents    AgentCatalog
+	resources map[string]Resource // by address
 	jwt       *JWTManager
 	approvers *Approvers
 	company   *CompanySignIn
@@ -98,9 +105,6 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 	if strings.TrimSpace(cfg.Issuer) == "" {
 		return nil, errors.New("oauth: issuer is required")
 	}
-	if strings.TrimSpace(cfg.Audience) == "" {
-		return nil, errors.New("oauth: audience is required")
-	}
 	if cfg.AccessTokenTTL < time.Second {
 		return nil, errors.New("oauth: access token TTL must be at least one second")
 	}
@@ -113,8 +117,18 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 	if deps.Store == nil {
 		return nil, errors.New("oauth: store is required")
 	}
-	if deps.Agents == nil {
-		return nil, errors.New("oauth: agent catalog is required")
+	resources := make(map[string]Resource, len(deps.Resources))
+	for _, resource := range deps.Resources {
+		if _, twice := resources[resource.Address]; twice || strings.TrimSpace(resource.Address) == "" {
+			return nil, errors.New("oauth: each resource needs its own address")
+		}
+		if resource.Agents == nil {
+			return nil, errors.New("oauth: agent catalog is required")
+		}
+		resources[resource.Address] = resource
+	}
+	if len(resources) == 0 {
+		return nil, errors.New("oauth: a resource is required")
 	}
 	if deps.JWT == nil {
 		return nil, errors.New("oauth: JWT manager is required")
@@ -132,7 +146,7 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 	return &Service{
 		cfg:       cfg,
 		store:     deps.Store,
-		agents:    deps.Agents,
+		resources: resources,
 		jwt:       deps.JWT,
 		approvers: deps.Approvers,
 		company:   deps.Company,
@@ -181,13 +195,14 @@ type ConsentPrompt struct {
 // approver's sign-in.
 type validatedAuthorization struct {
 	client      store.Client
+	resource    Resource
 	scopes      []string
 	redirectURL *url.URL
 }
 
 func (s *Service) consentPrompt(valid validatedAuthorization) ConsentPrompt {
 	return ConsentPrompt{
-		ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes, TrialMode: s.cfg.TrialMode,
+		ClientName: valid.client.Name, AgentID: valid.client.AgentID, Scopes: valid.scopes, TrialMode: valid.resource.TrialMode,
 		Loopback: isLoopbackURI(valid.redirectURL.String()),
 	}
 }
@@ -299,6 +314,7 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, signIn fu
 	}
 	approver, _ := approval["approver"].(string)
 	approval["client_id"] = client.ID
+	approval["resource"] = req.Resource
 	approval["scopes"] = valid.scopes
 
 	rawCode, err := s.newOpaqueToken()
@@ -409,11 +425,12 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 	if strings.TrimSpace(req.Resource) == "" {
 		return validatedAuthorization{}, oauthError("invalid_target", "resource is required")
 	}
-	if req.Resource != s.cfg.Audience {
-		return validatedAuthorization{}, oauthError("invalid_target", "resource is not the gateway audience")
+	resource, ok := s.resources[req.Resource]
+	if !ok {
+		return validatedAuthorization{}, oauthError("invalid_target", "the gateway has no MCP server with this address")
 	}
 
-	client, err := s.loadClient(ctx, req.ClientID)
+	client, err := s.loadClient(ctx, req.ClientID, req.Resource)
 	if err != nil {
 		return validatedAuthorization{}, err
 	}
@@ -427,9 +444,9 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 		return validatedAuthorization{}, oauthError("invalid_target", "resource is not allowed for client")
 	}
 
-	subject, agentScopes, ok := s.agents.AgentForToken(client.AgentID)
+	subject, agentScopes, ok := s.agentAt(req.Resource, client.AgentID)
 	if !ok || subject != "agent:"+client.AgentID {
-		return validatedAuthorization{}, oauthError("unauthorized_client", "client is not bound to a registered agent")
+		return validatedAuthorization{}, oauthError("unauthorized_client", "the policy of this MCP server does not have the agent of this client")
 	}
 	grantedScopes, err := selectGrantedScopes(req.Scope, client.AllowedScopes, agentScopes)
 	if err != nil {
@@ -440,12 +457,21 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 	if err != nil || !redirectURL.IsAbs() || redirectURL.Fragment != "" {
 		return validatedAuthorization{}, oauthError("invalid_request", "redirect_uri must be an absolute URI without a fragment")
 	}
-	return validatedAuthorization{client: client, scopes: grantedScopes, redirectURL: redirectURL}, nil
+	return validatedAuthorization{client: client, resource: resource, scopes: grantedScopes, redirectURL: redirectURL}, nil
+}
+
+// agentAt finds an agent in the policy of an MCP server.
+func (s *Service) agentAt(address, agentID string) (subject string, scopes []string, ok bool) {
+	resource, ok := s.resources[address]
+	if !ok {
+		return "", nil, false
+	}
+	return resource.Agents.AgentForToken(agentID)
 }
 
 // loadClient returns a client for a new approval. A listed client describes
 // itself. Its agent comes from the list, and its scopes from the policy.
-func (s *Service) loadClient(ctx context.Context, clientID string) (store.Client, error) {
+func (s *Service) loadClient(ctx context.Context, clientID, address string) (store.Client, error) {
 	listed, ok := s.clients.find(clientID)
 	if !ok {
 		client, err := s.store.GetClient(ctx, clientID)
@@ -465,13 +491,13 @@ func (s *Service) loadClient(ctx context.Context, clientID string) (store.Client
 	case err != nil:
 		return store.Client{}, oauthError("invalid_client", "the gateway cannot use this client: "+err.Error())
 	}
-	_, scopes, _ := s.agents.AgentForToken(listed.agent)
+	_, scopes, _ := s.agentAt(address, listed.agent)
 	return store.Client{
 		ID:               clientID,
 		Name:             description.name,
 		AgentID:          listed.agent,
 		RedirectURIs:     description.redirectURIs,
-		AllowedAudiences: []string{s.cfg.Audience},
+		AllowedAudiences: []string{address},
 		AllowedScopes:    scopes,
 		Enabled:          true,
 	}, nil
@@ -596,7 +622,7 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 	if err := s.checkClient(ctx, code.ClientID, code.AgentID); err != nil {
 		return TokenResponse{}, err
 	}
-	subject, agentScopes, ok := s.agents.AgentForToken(code.AgentID)
+	subject, agentScopes, ok := s.agentAt(code.Audience, code.AgentID)
 	if !ok || subject != "agent:"+code.AgentID {
 		return TokenResponse{}, oauthError("invalid_grant", "bound agent is no longer registered")
 	}
@@ -697,7 +723,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	if err := s.checkClient(ctx, existing.ClientID, existing.AgentID); err != nil {
 		return TokenResponse{}, err
 	}
-	subject, agentScopes, ok := s.agents.AgentForToken(existing.AgentID)
+	subject, agentScopes, ok := s.agentAt(existing.Audience, existing.AgentID)
 	if !ok || subject != existing.Subject || subject != "agent:"+existing.AgentID {
 		return TokenResponse{}, oauthError("invalid_grant", "bound agent is no longer registered")
 	}
@@ -839,15 +865,27 @@ func (s *Service) Metadata() MetadataResponse {
 	}
 }
 
-// ProtectedResourceMetadata describes the gateway as an OAuth resource. It
-// leaves out scopes_supported so that clients do not request scopes they are
-// not allowed: without a scope, a client gets everything it may have.
-func (s *Service) ProtectedResourceMetadata() ProtectedResourceMetadata {
-	return ProtectedResourceMetadata{
-		Resource:               s.cfg.Audience,
-		AuthorizationServers:   []string{s.cfg.Issuer},
-		BearerMethodsSupported: []string{"header"},
+// ProtectedResourceMetadata describes an MCP server at the gateway as an OAuth resource.
+// The path is the one of the metadata. Without the path of a server, it is only clear
+// which one is meant if there is only one. The metadata leaves out scopes_supported so
+// that clients do not request scopes they are not allowed: without a scope, a client gets
+// everything it may have.
+func (s *Service) ProtectedResourceMetadata(path string) (ProtectedResourceMetadata, bool) {
+	for address := range s.resources {
+		canonical, err := ProtectedResourceMetadataURL(address)
+		if err != nil {
+			continue
+		}
+		parsed, err := url.Parse(canonical)
+		if err == nil && parsed.Path == path || path == protectedResourcePath && len(s.resources) == 1 {
+			return ProtectedResourceMetadata{
+				Resource:               address,
+				AuthorizationServers:   []string{s.cfg.Issuer},
+				BearerMethodsSupported: []string{"header"},
+			}, true
+		}
 	}
+	return ProtectedResourceMetadata{}, false
 }
 
 func (s *Service) signAccessToken(now time.Time, clientID, agentID, subject, audience, familyID string, scopes []string) (string, error) {

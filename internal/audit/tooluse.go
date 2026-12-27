@@ -14,7 +14,7 @@ var usedEvents = []string{"mcp.tool.completed", "mcp.tool.accepted", "mcp.upstre
 
 // AgentTool is a tool in the hands of an agent.
 type AgentTool struct {
-	Agent, Tool string
+	Server, Agent, Tool string
 }
 
 // ToolUse says how often an agent called a tool, and when it did last.
@@ -38,11 +38,11 @@ func (r *Recorder) ToolUse(ctx context.Context, since time.Time, agentID string,
 					return nil
 				}
 			}
-			tool := toolOf(record.Trace)
+			server, tool := toolOf(record.Trace)
 			if tool == "" { // for example a failed tools/list
 				return nil
 			}
-			key := AgentTool{Agent: event.AgentID, Tool: tool}
+			key := AgentTool{Server: server, Agent: event.AgentID, Tool: tool}
 			use := used[key]
 			use.Calls++
 			if record.OccurredAt.After(use.Last) {

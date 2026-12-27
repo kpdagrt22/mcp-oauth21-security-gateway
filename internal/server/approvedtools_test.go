@@ -69,20 +69,20 @@ func newApprovedToolsEnv(t *testing.T) (*mcpTestEnv, *fakeUpstream) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.server.deps.ApprovedTools, err = tools.Parse(content); err != nil {
+	if env.proxy().ApprovedTools, err = tools.Parse(content); err != nil {
 		t.Fatal(err)
 	}
-	env.server.deps.ToolClient = &tools.Client{
-		HTTP: env.server.deps.UpstreamClient, URL: env.upstreamURL.String(), Version: "test", MaxBytes: 4096,
+	env.proxy().ToolClient = &tools.Client{
+		HTTP: env.proxy().deps.UpstreamClient, URL: env.upstreamURL.String(), Version: "test", MaxBytes: 4096,
 	}
 	return env, upstream
 }
 
 // expireToolCheck lets the time pass until the gateway has to check again.
 func (e *mcpTestEnv) expireToolCheck() {
-	e.server.toolCheck.mu.Lock()
-	defer e.server.toolCheck.mu.Unlock()
-	e.server.toolCheck.at = e.server.toolCheck.at.Add(-toolCheckInterval)
+	e.proxy().toolCheck.mu.Lock()
+	defer e.proxy().toolCheck.mu.Unlock()
+	e.proxy().toolCheck.at = e.proxy().toolCheck.at.Add(-toolCheckInterval)
 }
 
 func (e *mcpTestEnv) listTools(t *testing.T) string {
@@ -170,8 +170,8 @@ func TestChangedToolIsHiddenAndRefused(t *testing.T) {
 	if len(denied) != 2 || denied[0]["trace"].(map[string]any)["reason"] != "tool_changed" {
 		t.Errorf("denied calls = %v", denied)
 	}
-	if metrics := env.metricsText(t); !strings.Contains(metrics, `gateway_tools_not_approved{change="changed"} 1`) ||
-		!strings.Contains(metrics, `gateway_tools_not_approved{change="new"} 0`) {
+	if metrics := env.metricsText(t); !strings.Contains(metrics, `gateway_tools_not_approved{change="changed",server=""} 1`) ||
+		!strings.Contains(metrics, `gateway_tools_not_approved{change="new",server=""} 0`) {
 		t.Errorf("metrics = %s", metrics)
 	}
 
@@ -218,7 +218,7 @@ func TestChangeIsRecordedIfTheAgentHangsUp(t *testing.T) {
 	env, _ := newApprovedToolsEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	env.server.reportTools(ctx, policy.Principal{Agent: policy.Agent{ID: "support-triage"}}, []tools.Tool{{Name: "tickets.read", Status: tools.Missing}}, true)
+	env.proxy().reportTools(ctx, policy.Principal{Agent: policy.Agent{ID: "support-triage"}}, []tools.Tool{{Name: "tickets.read", Status: tools.Missing}}, true)
 	if got := env.reportedChanges(t); len(got) != 1 {
 		t.Errorf("reported changes = %q, want one", got)
 	}
@@ -239,7 +239,7 @@ func TestCallIsRefusedIfTheToolsCannotBeChecked(t *testing.T) {
 		t.Errorf("call after the server recovered = %s", got)
 	}
 
-	env.server.deps.ToolClient = nil
+	env.proxy().ToolClient = nil
 	env.expireToolCheck()
 	if got := env.callTool(t, "tickets.read"); got != "502 tool_check_failed" {
 		t.Errorf("call without a client = %s", got)
@@ -272,9 +272,9 @@ func TestToolCheckIsLimitedInTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.server.deps.ApprovedTools = approved
-	env.server.deps.ToolClient = &tools.Client{HTTP: http.DefaultClient, URL: env.upstreamURL.String(), MaxBytes: 4096}
-	env.server.toolCheckTimeout = 20 * time.Millisecond
+	env.proxy().ApprovedTools = approved
+	env.proxy().ToolClient = &tools.Client{HTTP: http.DefaultClient, URL: env.upstreamURL.String(), MaxBytes: 4096}
+	env.proxy().toolCheckTimeout = 20 * time.Millisecond
 	if got := env.callTool(t, "tickets.read"); got != "502 tool_check_failed" {
 		t.Errorf("call = %s", got)
 	}
@@ -315,7 +315,7 @@ func TestOnlyApprovedInstructionsReachAgents(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if env.server.deps.ApprovedTools, err = tools.Parse(content); err != nil {
+				if env.proxy().ApprovedTools, err = tools.Parse(content); err != nil {
 					t.Fatal(err)
 				}
 				upstream.connect = result(test.sent)

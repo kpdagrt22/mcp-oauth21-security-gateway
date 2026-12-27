@@ -59,6 +59,8 @@ paths:
         Publishes RFC 9728 metadata so that MCP clients can find the
         authorization server. The suffix after the well-known path is the path
         of the configured audience. The same document is served without it.
+        If the gateway has several MCP servers, each one has its own document,
+        for example at /.well-known/oauth-protected-resource/mcp/github.
       responses:
         '200':
           description: Protected resource metadata.
@@ -454,6 +456,10 @@ paths:
       operationId: proxyMcpJsonRpc
       summary: Proxy an authenticated MCP JSON-RPC 2.0 request
       description: |
+        If the gateway has several MCP servers, each one has its own address,
+        for example /mcp/github, and this one does not exist. A token is valid
+        for only one server.
+
         Authenticates the bearer access token, resolves the bound agent
         identity, and enforces a default-deny JSON-RPC method allowlist.
         Lifecycle/discovery methods (initialize, server/discover,

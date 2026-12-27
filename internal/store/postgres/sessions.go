@@ -82,13 +82,13 @@ func cancelApprovals(ctx context.Context, db querier, filter store.SessionFilter
 	rows, err := db.Query(ctx, `
 		DELETE FROM oauth_auth_codes
 		WHERE consumed_at IS NULL AND expires_at > $1 AND `+where+`
-		RETURNING agent_id, client_id, COALESCE(approved_by, ''), created_at`, args...)
+		RETURNING agent_id, client_id, audience, COALESCE(approved_by, ''), created_at`, args...)
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
 	canceled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.Session, error) {
 		var approval store.Session
-		err := row.Scan(&approval.AgentID, &approval.ClientID, &approval.ApprovedBy, &approval.Since)
+		err := row.Scan(&approval.AgentID, &approval.ClientID, &approval.Audience, &approval.ApprovedBy, &approval.Since)
 		return approval, err
 	})
 	return canceled, mapStoreError(err)
@@ -96,10 +96,10 @@ func cancelApprovals(ctx context.Context, db querier, filter store.SessionFilter
 
 func querySessions(ctx context.Context, db querier, where, having string, args []any) ([]store.Session, error) {
 	rows, err := db.Query(ctx, `
-		SELECT family_id, agent_id, client_id, COALESCE(max(approved_by), ''),
+		SELECT family_id, agent_id, client_id, audience, COALESCE(max(approved_by), ''),
 		       COALESCE(min(approved_at), min(created_at)) AS since, max(created_at), max(expires_at)
 		FROM oauth_refresh_tokens `+where+`
-		GROUP BY family_id, agent_id, client_id
+		GROUP BY family_id, agent_id, client_id, audience
 		HAVING `+having+`
 		ORDER BY since, family_id`, args...)
 	if err != nil {
@@ -107,7 +107,7 @@ func querySessions(ctx context.Context, db querier, where, having string, args [
 	}
 	sessions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.Session, error) {
 		var session store.Session
-		err := row.Scan(&session.ID, &session.AgentID, &session.ClientID, &session.ApprovedBy,
+		err := row.Scan(&session.ID, &session.AgentID, &session.ClientID, &session.Audience, &session.ApprovedBy,
 			&session.Since, &session.LastRefresh, &session.ExpiresAt)
 		return session, err
 	})

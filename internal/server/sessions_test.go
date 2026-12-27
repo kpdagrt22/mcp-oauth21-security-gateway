@@ -106,9 +106,10 @@ func TestSessionBelongsToOneSignIn(t *testing.T) {
 
 func TestSessionKeyIsRandomByDefault(t *testing.T) {
 	t.Parallel()
-	first := New(config.Defaults(), discardLogger(), Dependencies{})
-	second := New(config.Defaults(), discardLogger(), Dependencies{})
-	if first.sessions.sign("a", "b") == second.sessions.sign("a", "b") {
+	env := newMCPTestEnv(t, nil, 4096, nil)
+	first := New(config.Defaults(), discardLogger(), env.server.deps)
+	second := New(config.Defaults(), discardLogger(), env.server.deps)
+	if first.proxies[0].sessions.sign("a", "b") == second.proxies[0].sessions.sign("a", "b") {
 		t.Error("two gateways without a key use the same one")
 	}
 }

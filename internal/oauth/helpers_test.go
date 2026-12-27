@@ -156,13 +156,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	telemetry := observability.NewTelemetry(env.metrics, observability.NewTracer(tracerProvider, "oauth-test"), discardLogger())
 	svc, err := NewService(ServiceConfig{
 		Issuer:          testIssuer,
-		Audience:        testAudience,
 		AccessTokenTTL:  testTTLAccess,
 		RefreshTokenTTL: testTTLRefresh,
 		AuthCodeTTL:     testTTLCode,
 	}, ServiceDependencies{
 		Store:     env.store,
-		Agents:    env.catalog,
+		Resources: []Resource{{Address: testAudience, Agents: env.catalog}},
 		JWT:       jwtManager,
 		Approvers: newTestApprovers(t),
 		Auditor:   env.auditor,

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 )
 
@@ -51,6 +52,24 @@ func TestToolsCommand(t *testing.T) {
 	if out, err := run(); err == nil || out != "new      \"not.in.policy\"\n" {
 		t.Errorf("all tools: %q, %v", out, err)
 	}
+
+	policyPath, err := filepath.Abs(examplePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GATEWAY_TOOLS_PATH", "")
+	t.Setenv("GATEWAY_SERVERS_PATH", serversFile(t,
+		config.MCPServer{Name: "tickets", URL: upstream.URL, PolicyPath: policyPath, ToolsPath: file},
+		config.MCPServer{Name: "archive", URL: upstream.URL, PolicyPath: policyPath}))
+	if out, err := runCommand(toolsCommand, "-server", "tickets"); err != nil || out != "All tools are as approved (1).\n" {
+		t.Errorf("one server of a list: %q, %v", out, err)
+	}
+	for name, want := range map[string]string{"archive": "no approvedTools", "other": `no server "other"`} {
+		if out, err := runCommand(toolsCommand, "-server", name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("-server %s: %q, %v, want %q", name, out, err, want)
+		}
+	}
+	t.Setenv("GATEWAY_TOOLS_PATH", file)
 
 	before, err := os.ReadFile(file) //nolint:gosec // A file of this test.
 	if err != nil {

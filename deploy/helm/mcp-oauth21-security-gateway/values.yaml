@@ -2,13 +2,22 @@
 issuer: ""
 # The address of the MCP endpoint. Default: the issuer followed by /mcp
 audience: ""
-# Required: the MCP server behind the gateway
+# Required, except with "servers": the MCP server behind the gateway
 upstreamUrl: ""
-# Required: the policy as JSON, usually with --set-file policy=policy.json
+# Required, except with "servers": the policy as JSON, usually with --set-file policy=policy.json
 policy: ""
 # The approved tools of the MCP server as JSON, with --set-file approvedTools=tools.json.
 # If set, agents cannot use tools that changed or are new. See docs/reference.md
 approvedTools: ""
+# Several MCP servers instead of the three settings above. Each one has its own address,
+# for example https://mcp.example.com/mcp/github, and a token is valid for only one.
+# See docs/reference.md
+servers: {}
+#  github:
+#    url: http://github-mcp.tools.svc.cluster.local:8080/mcp
+#    policy: ""         # with --set-file servers.github.policy=github.json
+#    approvedTools: ""  # optional, with --set-file servers.github.approvedTools=...
+#    trialMode: false
 
 # Clients that may connect, with the agent of each one. The client_id is the
 # address of the document in which the client describes itself.

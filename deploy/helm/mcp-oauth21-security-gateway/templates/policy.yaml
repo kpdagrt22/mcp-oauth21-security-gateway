@@ -5,9 +5,34 @@ metadata:
   labels:
     {{- include "gateway.labels" . | nindent 4 }}
 data:
+  {{- if .Values.servers }}
+  {{- if or .Values.upstreamUrl .Values.policy .Values.approvedTools }}
+  {{- fail "servers replaces upstreamUrl, policy and approvedTools, so do not set them too" }}
+  {{- end }}
+  {{- $list := list }}
+  {{- range $name, $server := .Values.servers }}
+  {{- range $key, $_ := $server }}
+  {{- if not (has $key (list "url" "policy" "approvedTools" "trialMode")) }}
+  {{- fail (printf "servers.%s.%s is unknown: use url, policy, approvedTools and trialMode" $name $key) }}
+  {{- end }}
+  {{- end }}
+  {{- $entry := dict "name" $name "policy" (printf "%s.policy.json" $name) "trialMode" (eq (toString $server.trialMode) "true") }}
+  {{- $_ := set $entry "url" (required (printf "servers.%s.url is required" $name) $server.url) }}
+  {{ $name }}.policy.json: |-
+    {{- required (printf "servers.%s.policy is required: use --set-file servers.%s.policy=policy.json" $name $name) $server.policy | nindent 4 }}
+  {{- with $server.approvedTools }}
+  {{- $_ := set $entry "approvedTools" (printf "%s.tools.json" $name) }}
+  {{ $name }}.tools.json: |-
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- $list = append $list $entry }}
+  {{- end }}
+  servers.json: {{ toJson $list | quote }}
+  {{- else }}
   policy.json: |-
     {{- required "policy is required: use --set-file policy=policy.json" .Values.policy | nindent 4 }}
   {{- with .Values.approvedTools }}
   tools.json: |-
     {{- . | nindent 4 }}
+  {{- end }}
   {{- end }}

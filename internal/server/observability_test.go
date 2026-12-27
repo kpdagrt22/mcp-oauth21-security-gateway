@@ -99,7 +99,7 @@ func TestMCPTraceparentPropagationSpansAndMetrics(t *testing.T) {
 
 	metricsBody := env.metricsText(t)
 	for _, expected := range []string{
-		`gateway_mcp_decisions_total{decision="allow"} 1`,
+		`gateway_mcp_decisions_total{decision="allow",server=""} 1`,
 		`gateway_http_requests_total{method="POST",route="mcp",status_class="2xx"} 1`,
 		`gateway_http_request_duration_seconds_count{method="POST",route="mcp"} 1`,
 		`gateway_audit_operations_total{operation="encrypt",outcome="success"} 1`,
@@ -164,7 +164,7 @@ func TestMCPDecisionMetrics(t *testing.T) {
 
 	metricsBody := env.metricsText(t)
 	for _, decision := range []string{"allow", "deny", "method_denied", "invalid_request"} {
-		want := `gateway_mcp_decisions_total{decision="` + decision + `"} 1`
+		want := `gateway_mcp_decisions_total{decision="` + decision + `",server=""} 1`
 		if !strings.Contains(metricsBody, want) {
 			t.Errorf("metrics missing %q:\n%s", want, metricsBody)
 		}
@@ -184,7 +184,7 @@ func TestMCPUpstreamErrorMetric(t *testing.T) {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
 	body := env.metricsText(t)
-	if !strings.Contains(body, `gateway_mcp_decisions_total{decision="upstream_error"} 1`) {
+	if !strings.Contains(body, `gateway_mcp_decisions_total{decision="upstream_error",server=""} 1`) {
 		t.Errorf("metrics missing upstream_error:\n%s", body)
 	}
 }

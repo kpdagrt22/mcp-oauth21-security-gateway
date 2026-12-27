@@ -68,14 +68,15 @@ func TestLimiterBuckets(t *testing.T) {
 		requests  int
 		allowed   int
 	}{
-		{"first agent", RateLimitKey("agent", "a", "tickets.read"), 1, 1},
-		{"again", RateLimitKey("agent", "a", "tickets.read"), 1, 0},
-		{"second agent", RateLimitKey("agent", "b", "tickets.read"), 1, 1},
-		{"another tool", RateLimitKey("agent", "a", "tickets.update"), 1, 1},
-		{"names that look the same together", RateLimitKey("agent", "a\",\"tickets", "read"), 1, 1},
-		{"a tool for all agents", RateLimitKey("tool", "a", "tickets.read"), 1, 1},
-		{"the same with another agent", RateLimitKey("tool", "b", "tickets.read"), 1, 0},
-		{"a raised limit counts anew", RateLimitKey("agent", "a", "tickets.read"), 2, 2},
+		{"first agent", RateLimitKey("tickets", "agent", "a", "tickets.read"), 1, 1},
+		{"again", RateLimitKey("tickets", "agent", "a", "tickets.read"), 1, 0},
+		{"second agent", RateLimitKey("tickets", "agent", "b", "tickets.read"), 1, 1},
+		{"another tool", RateLimitKey("tickets", "agent", "a", "tickets.update"), 1, 1},
+		{"names that look the same together", RateLimitKey("tickets", "agent", "a\",\"tickets", "read"), 1, 1},
+		{"a tool for all agents", RateLimitKey("tickets", "tool", "a", "tickets.read"), 1, 1},
+		{"the same with another agent", RateLimitKey("tickets", "tool", "b", "tickets.read"), 1, 0},
+		{"the same tool of another MCP server", RateLimitKey("github", "tool", "b", "tickets.read"), 1, 1},
+		{"a raised limit counts anew", RateLimitKey("tickets", "agent", "a", "tickets.read"), 2, 2},
 	} {
 		if allowed, _ := calls(limiter, test.key, 3, test.requests, 3600); allowed != test.allowed {
 			t.Errorf("%s: %d calls, want %d", test.name, allowed, test.allowed)

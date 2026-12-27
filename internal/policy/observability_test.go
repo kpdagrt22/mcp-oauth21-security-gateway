@@ -131,7 +131,7 @@ func TestAuthenticatorTelemetryMetricsAndSpans(t *testing.T) {
 	flush()
 
 	body := policyMetricsText(t, metrics)
-	if !strings.Contains(body, `gateway_mcp_decisions_total{decision="deny"} 1`) {
+	if !strings.Contains(body, `gateway_mcp_decisions_total{decision="deny",server=""} 1`) {
 		t.Errorf("auth failure did not increment deny metric:\n%s", body)
 	}
 	if strings.Contains(body, token) || strings.Contains(body, "support-triage") {

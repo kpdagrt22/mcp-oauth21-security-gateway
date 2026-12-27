@@ -40,6 +40,17 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 - **Settings:** [`values.yaml`](values.yaml) explains each one. Everything else from the [reference](../../../docs/reference.md#configuration) goes into `env`, for example `--set env.GATEWAY_UPSTREAM_TIMEOUT=12s`.
 - **Several pods work,** because sessions and [rate limits](../../../docs/reference.md#rate-limits) are in the database.
 - **A new policy** restarts the pods with `helm upgrade`. If the policy is invalid, the new pods do not start and the old ones keep running.
+- **Several MCP servers:** use `servers` instead of `upstreamUrl`, `policy` and `approvedTools`. Each one has its own address, for example `https://mcp.example.com/mcp/github`. See [Several MCP servers](../../../docs/reference.md#several-mcp-servers).
+
+  ```bash
+  helm install gateway oci://ghcr.io/kpdagrt22/charts/mcp-oauth21-security-gateway \
+    --namespace mcp-gateway --set issuer=https://mcp.example.com \
+    --set servers.github.url=http://github-mcp.tools.svc.cluster.local:8080/mcp \
+    --set-file servers.github.policy=github.json \
+    --set servers.tickets.url=http://tickets-mcp.tools.svc.cluster.local:8080/mcp \
+    --set-file servers.tickets.policy=tickets.json
+  ```
+
 - **Try the policy first:** with `--set env.GATEWAY_TRIAL_MODE=true`, nothing is blocked, and the audit trail shows what would be. See [Trial mode](../../../docs/reference.md#trial-mode).
 - **Block tools that change:** add `--set-file approvedTools=tools.json`. [Approved tools](../../../docs/reference.md#approved-tools) explains how to create the file. To compare it with the MCP server later, run `/app/gateway tools` in a pod.
 - **Changed secrets** need a restart: `kubectl -n mcp-gateway rollout restart deployment`.

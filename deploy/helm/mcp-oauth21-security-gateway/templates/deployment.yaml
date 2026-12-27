@@ -23,8 +23,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        # Restarts the pods when the policy or the approved tools change.
-        checksum/policy: {{ print .Values.policy .Values.approvedTools | sha256sum }}
+        # Restarts the pods when a policy, the approved tools or the servers change.
+        checksum/policy: {{ print .Values.policy .Values.approvedTools (toJson .Values.servers) | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -61,6 +61,10 @@ spec:
               value: {{ $issuer | quote }}
             - name: GATEWAY_AUDIENCE
               value: {{ .Values.audience | default (printf "%s/mcp" $issuer) | quote }}
+            {{- if .Values.servers }}
+            - name: GATEWAY_SERVERS_PATH
+              value: /etc/gateway/servers.json
+            {{- else }}
             - name: GATEWAY_UPSTREAM_MCP_URL
               value: {{ required "upstreamUrl is required: the MCP server behind the gateway" .Values.upstreamUrl | quote }}
             - name: GATEWAY_POLICY_PATH
@@ -68,6 +72,7 @@ spec:
             {{- if .Values.approvedTools }}
             - name: GATEWAY_TOOLS_PATH
               value: /etc/gateway/tools.json
+            {{- end }}
             {{- end }}
             {{- with .Values.clients }}
             - name: GATEWAY_CLIENTS

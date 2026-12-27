@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/policy"
 )
 
@@ -28,6 +29,7 @@ Options:
 
 // permission is a tool that the policy lets an agent call.
 type permission struct {
+	Server   string     `json:"server,omitempty"` // if there are several
 	Agent    string     `json:"agent"`
 	Tool     string     `json:"tool"`
 	Calls    int        `json:"calls"`
@@ -53,6 +55,7 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) error {
 	since := now.AddDate(0, 0, -90)
 	flags.Func("since", "count the calls from this `time` on: a duration such as 720h, or 2026-12-01T00:00:00Z (default 90 days ago)", timeFlag(&since, now))
 	policyPath := flags.String("policy", os.Getenv("GATEWAY_POLICY_PATH"), "policy `file`, or GATEWAY_POLICY_PATH")
+	name := flags.String("server", "", "only the MCP server with this `name` in GATEWAY_SERVERS_PATH")
 	agent := flags.String("agent", "", "only this `agent`")
 	unused := flags.Bool("unused", false, "only tools that the agent did not call")
 	asJSON := flags.Bool("json", false, "print JSON")
@@ -65,14 +68,27 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if *policyPath == "" {
-		return errors.New("-policy or GATEWAY_POLICY_PATH is required")
-	}
-	policyEngine, err := policy.LoadFile(*policyPath)
+	servers, err := listedServers(*name)
 	if err != nil {
-		return fmt.Errorf("load policy: %w", err)
+		return err
 	}
-	if _, ok := policyEngine.AgentByID(*agent); *agent != "" && !ok {
+	switch {
+	case *policyPath != "":
+		servers = []config.MCPServer{{Name: *name, PolicyPath: *policyPath}}
+	case len(servers) == 0:
+		return errors.New("-policy, GATEWAY_POLICY_PATH or GATEWAY_SERVERS_PATH is required")
+	}
+	policies := make([]*policy.Policy, len(servers))
+	known := *agent == ""
+	for i, listed := range servers {
+		if policies[i], err = policy.LoadFile(listed.PolicyPath); err != nil {
+			return fmt.Errorf("load policy: %w", err)
+		}
+		if _, ok := policies[i].AgentByID(*agent); ok {
+			known = true
+		}
+	}
+	if !known {
 		return fmt.Errorf("the policy has no agent %q", *agent)
 	}
 
@@ -98,7 +114,10 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	report := permissionReport{Since: since.UTC(), Permissions: listPermissions(policyEngine, used, *agent)}
+	report := permissionReport{Since: since.UTC(), Permissions: []permission{}}
+	for i, listed := range servers {
+		report.Permissions = append(report.Permissions, listPermissions(listed.Name, policies[i], used, *agent)...)
+	}
 	if !start.IsZero() {
 		start = start.UTC()
 		report.TrailStart = &start
@@ -112,7 +131,7 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func listPermissions(policyEngine *policy.Policy, used map[audit.AgentTool]audit.ToolUse, onlyAgent string) []permission {
+func listPermissions(server string, policyEngine *policy.Policy, used map[audit.AgentTool]audit.ToolUse, onlyAgent string) []permission {
 	permissions := []permission{}
 	for _, agentID := range policyEngine.AgentIDs() {
 		if onlyAgent != "" && agentID != onlyAgent {
@@ -123,8 +142,8 @@ func listPermissions(policyEngine *policy.Policy, used map[audit.AgentTool]audit
 			if !policyEngine.MayCall(agentID, agent.Scopes, tool) {
 				continue
 			}
-			entry := permission{Agent: agentID, Tool: tool}
-			if use := used[audit.AgentTool{Agent: agentID, Tool: tool}]; use.Calls > 0 {
+			entry := permission{Server: server, Agent: agentID, Tool: tool}
+			if use := useOf(used, server, agentID, tool); use.Calls > 0 {
 				last := use.Last.UTC()
 				entry.Calls, entry.LastUsed = use.Calls, &last
 			}
@@ -132,6 +151,23 @@ func listPermissions(policyEngine *policy.Policy, used map[audit.AgentTool]audit
 		}
 	}
 	return permissions
+}
+
+// useOf counts the calls of a tool. A record without a server is from a time when the
+// gateway had only one, and nobody knows any more which one it is now. It counts for each
+// server, because a list that says "not used" by mistake is worse.
+func useOf(used map[audit.AgentTool]audit.ToolUse, server, agent, tool string) audit.ToolUse {
+	var sum audit.ToolUse
+	for key, use := range used {
+		if key.Agent != agent || key.Tool != tool || server != "" && key.Server != "" && key.Server != server {
+			continue
+		}
+		sum.Calls += use.Calls
+		if use.Last.After(sum.Last) {
+			sum.Last = use.Last
+		}
+	}
+	return sum
 }
 
 func printPermissions(w io.Writer, report permissionReport, onlyUnused, asJSON bool) error {
@@ -153,11 +189,18 @@ func printPermissions(w io.Writer, report permissionReport, onlyUnused, asJSON b
 
 	if len(report.Permissions) > 0 {
 		table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		several := report.Permissions[0].Server != ""
+		if several {
+			_, _ = fmt.Fprint(table, "SERVER\t")
+		}
 		_, _ = fmt.Fprintln(table, "AGENT\tTOOL\tCALLS\tLAST USED (UTC)")
 		for _, entry := range report.Permissions {
 			last := "-"
 			if entry.LastUsed != nil {
 				last = entry.LastUsed.Format("2006-01-02 15:04")
+			}
+			if several {
+				_, _ = fmt.Fprintf(table, "%s\t", entry.Server)
 			}
 			_, _ = fmt.Fprintf(table, "%s\t%s\t%d\t%s\n", entry.Agent, entry.Tool, entry.Calls, last)
 		}
