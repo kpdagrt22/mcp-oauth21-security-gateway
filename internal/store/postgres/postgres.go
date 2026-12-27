@@ -450,6 +450,15 @@ func (s *Store) AuditChainEnds(ctx context.Context, since time.Time) (map[string
 	return ends, mapStoreError(rows.Err())
 }
 
+// AuditStart returns the time of the oldest audit record.
+func (s *Store) AuditStart(ctx context.Context) (time.Time, error) {
+	var start *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT min(occurred_at) FROM audit_events`).Scan(&start); err != nil || start == nil {
+		return time.Time{}, mapStoreError(err)
+	}
+	return *start, nil
+}
+
 // ListOldAuditEvents calls visit for each audit record from before the given time.
 func (s *Store) ListOldAuditEvents(ctx context.Context, before time.Time, visit func(store.AuditEvent) error) error {
 	return s.visitAuditEvents(ctx, visit, `

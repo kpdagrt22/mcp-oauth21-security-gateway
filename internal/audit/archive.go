@@ -67,6 +67,8 @@ type archivedTrace struct {
 	SHA256  []string         `json:"sha256,omitempty"`
 	Records int              `json:"records"`
 	Chains  map[string]spans `json:"chains"`
+	// Until is the time of the newest archived record.
+	Until time.Time `json:"until,omitzero"`
 	// OtherChains is what the archived records say about the ends of chains.
 	OtherChains map[string]int64 `json:"other_chains,omitempty"`
 }
@@ -81,6 +83,13 @@ func (t *archivedTrace) add(other archivedTrace) {
 		}
 	}
 	t.addEnds(other.OtherChains)
+	t.addTime(other.Until)
+}
+
+func (t *archivedTrace) addTime(occurredAt time.Time) {
+	if occurredAt.After(t.Until) {
+		t.Until = occurredAt
+	}
 }
 
 func (t *archivedTrace) addEnds(ends map[string]int64) {
@@ -201,6 +210,7 @@ func (r *Recorder) RemoveArchived(ctx context.Context, archive io.Reader, report
 			trace.Chains[record.Chain] = trace.Chains[record.Chain].add(record.Position, record.Position)
 		}
 		trace.addEnds(record.OtherChains)
+		trace.addTime(record.OccurredAt)
 		if record.EventType == archivedEvent {
 			return trace.addRecord(record)
 		}

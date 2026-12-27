@@ -180,6 +180,10 @@ func (*failingAuditStore) AuditChainEnds(context.Context, time.Time) (map[string
 	return nil, nil
 }
 
+func (*failingAuditStore) AuditStart(context.Context) (time.Time, error) {
+	return time.Time{}, errors.New("db unavailable")
+}
+
 func (*failingAuditStore) ListOldAuditEvents(context.Context, time.Time, func(store.AuditEvent) error) error {
 	return errors.New("db unavailable")
 }

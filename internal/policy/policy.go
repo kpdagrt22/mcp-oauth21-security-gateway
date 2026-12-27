@@ -232,6 +232,11 @@ func (p *Policy) Tool(name string) (Tool, bool) {
 	return tool, ok
 }
 
+// AgentIDs returns the IDs of all agents in the policy in alphabetical order.
+func (p *Policy) AgentIDs() []string {
+	return slices.Sorted(maps.Keys(p.agentsByID))
+}
+
 // ToolNames returns the names of all tools in the policy in alphabetical order.
 func (p *Policy) ToolNames() []string {
 	return slices.Sorted(maps.Keys(p.tools))

@@ -59,6 +59,9 @@ type AuditStore interface {
 	// AuditChainEnds returns the last position in each chain that has a record
 	// since the given time.
 	AuditChainEnds(ctx context.Context, since time.Time) (map[string]int64, error)
+	// AuditStart returns the time of the oldest record, or the zero time if there is
+	// none.
+	AuditStart(ctx context.Context) (time.Time, error)
 	// ListOldAuditEvents calls visit for each record from before the given time,
 	// oldest first. If a clock went back, a newer record can be in front of an older
 	// one in the same chain. Then both stay.

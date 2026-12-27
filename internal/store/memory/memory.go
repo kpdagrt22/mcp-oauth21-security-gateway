@@ -354,6 +354,23 @@ func (s *Store) AuditChainEnds(ctx context.Context, since time.Time) (map[string
 	return ends, nil
 }
 
+// AuditStart returns the time of the oldest audit event.
+func (s *Store) AuditStart(ctx context.Context) (time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var start time.Time
+	for _, event := range s.auditEvents {
+		if start.IsZero() || event.OccurredAt.Before(start) {
+			start = event.OccurredAt
+		}
+	}
+	return start, nil
+}
+
 // ListOldAuditEvents calls visit for each audit event from before the given time.
 func (s *Store) ListOldAuditEvents(ctx context.Context, before time.Time, visit func(store.AuditEvent) error) error {
 	s.mu.RLock()

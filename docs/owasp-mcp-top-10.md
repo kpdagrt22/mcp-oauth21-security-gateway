@@ -52,12 +52,12 @@ Each protection below names the test that proves it. A test in CI checks that th
 | Agents see only the tools that they may call | [`TestMCPToolsListShowsOnlyCallableTools`](../internal/server/mcp_test.go) |
 | A token with more scopes than the policy gives the agent is refused | [`TestAuthenticatorRejectsInvalidTokens`](../internal/policy/middleware_test.go) |
 | The policy is a file for your version control. CI can check it, and the gateway does not start with an invalid one | [`TestCheckPolicyCLI`](../cmd/gateway/main_test.go), [`TestLoadRejectsInvalidPolicies`](../internal/policy/policy_test.go) |
+| [A report](reference.md#unused-permissions) shows which permissions an agent does not use | [`TestPermissionsCommand`](../cmd/gateway/permissions_test.go), [`TestToolUse`](../internal/audit/tooluse_test.go) |
 
 **Not covered:**
 
 - **No approval of a single call.** A person approves the agent once, not each refund.
 - No permissions that end by themselves on a certain day
-- It does not tell you which permissions nobody uses. ([#52](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/52))
 
 ## MCP03: Tool poisoning
 

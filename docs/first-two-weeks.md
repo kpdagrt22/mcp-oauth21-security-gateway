@@ -320,6 +320,8 @@ gw audit -since 336h |
     362 get-sum	allowed
 ```
 
+From the next version on, `gw permissions -unused` also shows [what the policy allows and nobody used](reference.md#unused-permissions). You can take that out again.
+
 Go on if you can say yes to these:
 
 - Since step 8, was every refusal right?

@@ -156,6 +156,29 @@ mcp-gateway sessions -end -agent support-triage -reason "unexpected refunds"
 
 The [runbook](runbook.md) has the steps for an agent that does something wrong.
 
+### Unused permissions
+
+Does this agent still need all of this? The command compares the policy with the audit trail:
+
+```sh
+mcp-gateway permissions
+```
+
+```text
+AGENT           TOOL            CALLS  LAST USED (UTC)
+support-triage  tickets.read    1204   2026-12-26 16:41
+support-triage  tickets.update  0      -
+
+Not used since 2026-09-28: 1 of 2 permissions.
+```
+
+It lists every tool that an agent may call with at least some arguments. To take one away, remove the rule, the role or the scope from the policy file and restart the gateway.
+
+- **Options:** `-since` changes the period from 90 days to, for example, `720h`. `-agent` shows one agent, `-unused` only what nobody used, and `-json` prints JSON. The exit status does not depend on what the report says.
+- **"Not used" is only as good as the trail.** The report says so if the records in the database do not go back far enough, for example after an [archive](#keep-old-records-somewhere-else). It cannot know when you added a permission, or that an agent had another name before. And some tools are needed once a year.
+- **What counts:** calls that the policy allowed, also if the MCP server then answered with an error. Refused calls do not count. In [trial mode](#trial-mode), every call counts, because each one goes through.
+- **Settings:** the same as for [`mcp-gateway audit`](#read-the-audit-trail), and the policy from `-policy` or `GATEWAY_POLICY_PATH`. It only reads. In Kubernetes: `kubectl exec deployment/<name> -- /app/gateway permissions`.
+
 ### Read the audit trail
 
 The audit records are encrypted. This command decrypts and prints them as JSON, one record per line, oldest first:

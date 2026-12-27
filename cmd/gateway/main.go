@@ -41,10 +41,11 @@ const startupTimeout = 30 * time.Second
 func main() {
 	if len(os.Args) > 1 {
 		commands := map[string]func(args []string, stdout, stderr io.Writer) error{
-			"archive":  archiveCommand,
-			"audit":    auditCommand,
-			"sessions": sessionsCommand,
-			"tools":    toolsCommand,
+			"archive":     archiveCommand,
+			"audit":       auditCommand,
+			"permissions": permissionsCommand,
+			"sessions":    sessionsCommand,
+			"tools":       toolsCommand,
 		}
 		if command, ok := commands[os.Args[1]]; ok {
 			if err := command(os.Args[2:], os.Stdout, os.Stderr); err != nil {
