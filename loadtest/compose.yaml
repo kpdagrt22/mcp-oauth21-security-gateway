@@ -19,8 +19,6 @@ x-gateway: &gateway
   cap_drop: [ALL]
   security_opt:
     - no-new-privileges:true
-  # A small pod
-  cpus: 1
   mem_limit: 512m
   volumes:
     - ./policy.json:/etc/gateway/policy.json:ro
@@ -31,6 +29,9 @@ x-gateway: &gateway
       condition: service_started
 
 x-settings: &settings
+  # One CPU for each gateway. With "cpus: 1", Linux would stop it for a moment whenever it
+  # used up its share, and the slowest calls would measure that.
+  GOMAXPROCS: "1"
   GATEWAY_POLICY_PATH: /etc/gateway/policy.json
   GATEWAY_UPSTREAM_MCP_URL: http://upstream:9000/mcp
   GATEWAY_ACCESS_TOKEN_TTL: 4h
