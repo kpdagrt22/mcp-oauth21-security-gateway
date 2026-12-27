@@ -78,10 +78,13 @@ type captureStore struct {
 	failAppend bool
 }
 
-func (s *captureStore) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
+func (s *captureStore) AppendAuditEvents(ctx context.Context, events ...store.AuditEvent) error {
 	s.mu.Lock()
 	fail := s.failAppend
-	if !fail {
+	for _, event := range events {
+		if fail {
+			break
+		}
 		copied := event
 		copied.WrappedDEK = append([]byte(nil), event.WrappedDEK...)
 		copied.Nonce = append([]byte(nil), event.Nonce...)
@@ -92,7 +95,7 @@ func (s *captureStore) AppendAuditEvent(ctx context.Context, event store.AuditEv
 	if fail {
 		return errors.New("audit append failed")
 	}
-	return s.Store.AppendAuditEvent(ctx, event)
+	return s.Store.AppendAuditEvents(ctx, events...)
 }
 
 func (s *captureStore) setFailAppend(fail bool) {

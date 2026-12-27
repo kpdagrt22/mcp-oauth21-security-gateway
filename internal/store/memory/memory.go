@@ -303,21 +303,24 @@ func (s *Store) UseOnce(ctx context.Context, statementHash []byte, expiresAt, no
 	return true, nil
 }
 
-// AppendAuditEvent stores an encrypted audit event.
-func (s *Store) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
+// AppendAuditEvents stores encrypted audit events, or none of them if one is wrong.
+func (s *Store) AppendAuditEvents(ctx context.Context, events ...store.AuditEvent) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if event.EventID == "" {
-		return errors.New("memory store: audit event ID is required")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	if _, exists := s.auditEvents[event.EventID]; exists {
-		return store.ErrAlreadyExists
+	for _, event := range events {
+		if event.EventID == "" {
+			return errors.New("memory store: audit event ID is required")
+		}
+		if _, exists := s.auditEvents[event.EventID]; exists {
+			return store.ErrAlreadyExists
+		}
 	}
-	s.auditEvents[event.EventID] = cloneAuditEvent(event)
+	for _, event := range events {
+		s.auditEvents[event.EventID] = cloneAuditEvent(event)
+	}
 	return nil
 }
 

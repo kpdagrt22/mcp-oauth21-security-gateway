@@ -56,7 +56,8 @@ type OAuthStore interface {
 
 // AuditStore stores append-only encrypted audit records.
 type AuditStore interface {
-	AppendAuditEvent(ctx context.Context, event AuditEvent) error
+	// AppendAuditEvents stores all of these records or none.
+	AppendAuditEvents(ctx context.Context, events ...AuditEvent) error
 	GetAuditEvent(ctx context.Context, eventID string) (AuditEvent, error)
 	// ListAuditEvents calls visit for each matching record, oldest first, and
 	// stops at the first error.

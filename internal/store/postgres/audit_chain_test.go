@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -208,11 +209,28 @@ func TestVerifyFindsManipulatedRecords(t *testing.T) {
 		EventID: "forged-000000000", AgentID: "agent", EventType: "x", OccurredAt: time.Now(), KeyID: "key",
 		WrappedDEK: []byte{1}, Nonce: make([]byte, 12), Ciphertext: []byte{1}, Chain: first, Position: 1,
 	}
-	if err := st.AppendAuditEvent(ctx, event); err == nil {
+	if err := st.AppendAuditEvents(ctx, event); err == nil {
 		t.Error("the database stored a position twice")
 	}
 	event.Position = 0
-	if err := st.AppendAuditEvent(ctx, event); err == nil {
+	if err := st.AppendAuditEvents(ctx, event); err == nil {
 		t.Error("the database stored position 0")
+	}
+	// If it refuses one record, it must not store those next to it, because the gateway
+	// writes to the log that all of them are missing.
+	good := event
+	good.EventID, good.Chain, good.Position = "good-00000000000", "chain-00000000000", 1
+	if err := st.AppendAuditEvents(ctx, good, event); err == nil {
+		t.Error("the database stored position 0 together with another record")
+	}
+	if _, err := st.GetAuditEvent(ctx, good.EventID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("record next to a refused one: error = %v, want ErrNotFound", err)
+	}
+	event.EventID, event.Chain, event.Position = "good-00000000001", good.Chain, 2
+	if err := st.AppendAuditEvents(ctx, good, event); err != nil {
+		t.Errorf("two good records: %v", err)
+	}
+	if ends, err = st.AuditChainEnds(ctx, time.Time{}); err != nil || ends[good.Chain] != 2 {
+		t.Errorf("end of the chain = %d, %v, want 2", ends[good.Chain], err)
 	}
 }

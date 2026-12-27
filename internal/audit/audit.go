@@ -34,8 +34,12 @@ type plaintextRecord struct {
 	OtherChains map[string]int64 `json:"other_chains,omitempty"`
 }
 
-// recordTimeout limits the time to store a record.
-const recordTimeout = 5 * time.Second
+const (
+	// recordTimeout limits the time to store a record.
+	recordTimeout = 5 * time.Second
+	// minWriteTime is what the database gets at least, also if a record waited that long.
+	minWriteTime = time.Second
+)
 
 // Recorder encrypts trace payloads before persisting them to an AuditStore.
 type Recorder struct {
@@ -84,7 +88,6 @@ func NewRecorder(auditStore store.AuditStore, encryptor *envelope.Encryptor, opt
 		return nil, errors.New("audit: encryptor is required")
 	}
 	recorder := &Recorder{
-		chains:    chains{slots: make(chan struct{}, maxChains)},
 		store:     auditStore,
 		encryptor: encryptor,
 		now:       time.Now,
@@ -116,12 +119,12 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceV
 		return recordAuditError(span, errors.New("audit: agent ID is required"))
 	}
 
-	event, err := r.appendToChain(ctx, func(chain string, position int64, otherChains map[string]int64) (store.AuditEvent, error) {
-		return r.write(ctx, plaintextRecord{
-			EventType: eventType, AgentID: agentID, Trace: traceValue,
-			Chain: chain, Position: position, OtherChains: otherChains,
-		})
-	})
+	// Here and not in add, so that a long record does not delay the others.
+	content, err := json.Marshal(traceValue)
+	if err != nil {
+		return recordAuditError(span, fmt.Errorf("audit: marshal trace: %w", err))
+	}
+	event, err := r.add(ctx, plaintextRecord{EventType: eventType, AgentID: agentID, Trace: json.RawMessage(content)})
 	if err != nil {
 		event.EventType, event.AgentID = eventType, agentID
 		r.logRecord(ctx, event, traceValue, false)
@@ -132,9 +135,8 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceV
 	return nil
 }
 
-// write completes, encrypts and stores a record. If the store fails, it returns the
-// event as well, because the log needs its position.
-func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.AuditEvent, error) {
+// encrypt completes a record and encrypts it.
+func (r *Recorder) encrypt(ctx context.Context, record plaintextRecord) (store.AuditEvent, error) {
 	eventID, err := r.newID()
 	if err != nil {
 		return store.AuditEvent{}, fmt.Errorf("audit: generate event ID: %w", err)
@@ -143,21 +145,19 @@ func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.Aud
 	record.OccurredAt = r.now().UTC()
 	payload, err := json.Marshal(record)
 	if err != nil {
-		return store.AuditEvent{}, fmt.Errorf("audit: marshal trace: %w", err)
+		return store.AuditEvent{}, fmt.Errorf("audit: marshal record: %w", err)
 	}
 
-	encryptCtx, encryptSpan := r.telemetry.Start(ctx, "audit.encrypt", trace.SpanKindInternal)
-	encrypted, err := r.encryptor.Encrypt(encryptCtx, payload, eventID, record.AgentID)
+	ctx, span := r.telemetry.Start(ctx, "audit.encrypt", trace.SpanKindInternal)
+	defer span.End()
+	encrypted, err := r.encryptor.Encrypt(ctx, payload, eventID, record.AgentID)
 	if err != nil {
-		encryptSpan.SetStatus(codes.Error, "encrypt error")
-		encryptSpan.End()
+		span.SetStatus(codes.Error, "encrypt error")
 		r.telemetry.AuditOperation("encrypt", "error")
 		return store.AuditEvent{}, fmt.Errorf("audit: encrypt trace: %w", err)
 	}
-	encryptSpan.End()
 	r.telemetry.AuditOperation("encrypt", "success")
-
-	event := store.AuditEvent{
+	return store.AuditEvent{
 		EventID:    eventID,
 		AgentID:    record.AgentID,
 		EventType:  record.EventType,
@@ -168,17 +168,7 @@ func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.Aud
 		Ciphertext: encrypted.Ciphertext,
 		Chain:      record.Chain,
 		Position:   record.Position,
-	}
-	persistCtx, persistSpan := r.telemetry.Start(ctx, "audit.persist", trace.SpanKindInternal)
-	if err := r.store.AppendAuditEvent(persistCtx, event); err != nil {
-		persistSpan.SetStatus(codes.Error, "persist error")
-		persistSpan.End()
-		r.telemetry.AuditOperation("persist", "error")
-		return event, fmt.Errorf("audit: append event: %w", err)
-	}
-	persistSpan.End()
-	r.telemetry.AuditOperation("persist", "success")
-	return event, nil
+	}, nil
 }
 
 // loggedFields are the parts of a trace that go into the log line. Tool names

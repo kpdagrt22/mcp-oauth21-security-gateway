@@ -96,7 +96,7 @@ func TestStart(t *testing.T) {
 
 	onlyNewer := memory.New()
 	if err := st.ListAuditEvents(context.Background(), store.AuditFilter{Since: newer}, func(event store.AuditEvent) error {
-		return onlyNewer.AppendAuditEvent(context.Background(), event)
+		return onlyNewer.AppendAuditEvents(context.Background(), event)
 	}); err != nil {
 		t.Fatal(err)
 	}

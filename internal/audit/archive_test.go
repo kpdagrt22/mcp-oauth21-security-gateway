@@ -325,7 +325,7 @@ func TestChangedCopyStays(t *testing.T) {
 		if event.Position == 2 {
 			event.Ciphertext[0]++
 		}
-		return other.AppendAuditEvent(context.Background(), event)
+		return other.AppendAuditEvents(context.Background(), event)
 	}); err != nil {
 		t.Fatal(err)
 	}

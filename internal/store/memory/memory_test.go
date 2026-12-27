@@ -253,14 +253,14 @@ func TestAuditEventsAndContextCancellation(t *testing.T) {
 		Nonce:      bytes.Repeat([]byte{1}, 12),
 		Ciphertext: []byte("ciphertext"),
 	}
-	if err := st.AppendAuditEvent(ctx, event); err != nil {
-		t.Fatalf("AppendAuditEvent() error = %v", err)
+	if err := st.AppendAuditEvents(ctx, event); err != nil {
+		t.Fatalf("AppendAuditEvents() error = %v", err)
 	}
-	if err := st.AppendAuditEvent(ctx, event); !errors.Is(err, store.ErrAlreadyExists) {
-		t.Fatalf("duplicate AppendAuditEvent() error = %v, want ErrAlreadyExists", err)
+	if err := st.AppendAuditEvents(ctx, event); !errors.Is(err, store.ErrAlreadyExists) {
+		t.Fatalf("duplicate AppendAuditEvents() error = %v, want ErrAlreadyExists", err)
 	}
-	if err := st.AppendAuditEvent(ctx, store.AuditEvent{}); err == nil {
-		t.Fatal("AppendAuditEvent(empty) error = nil, want error")
+	if err := st.AppendAuditEvents(ctx, store.AuditEvent{}); err == nil {
+		t.Fatal("AppendAuditEvents(empty) error = nil, want error")
 	}
 	got, err := st.GetAuditEvent(ctx, event.EventID)
 	if err != nil {

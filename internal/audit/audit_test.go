@@ -164,7 +164,7 @@ func mustWrapper(t *testing.T) *envelope.AESGCMKeyWrapper {
 
 type failingAuditStore struct{}
 
-func (*failingAuditStore) AppendAuditEvent(context.Context, store.AuditEvent) error {
+func (*failingAuditStore) AppendAuditEvents(context.Context, ...store.AuditEvent) error {
 	return errors.New("store down")
 }
 

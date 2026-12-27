@@ -243,32 +243,17 @@ type flakyStore struct {
 	fail, stored bool
 }
 
-func (s *flakyStore) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
+func (s *flakyStore) AppendAuditEvents(ctx context.Context, events ...store.AuditEvent) error {
 	if s.fail && !s.stored {
 		return errors.New("connection lost")
 	}
-	if err := s.Store.AppendAuditEvent(ctx, event); err != nil {
+	if err := s.Store.AppendAuditEvents(ctx, events...); err != nil {
 		return err
 	}
 	if s.fail {
 		return errors.New("connection lost")
 	}
 	return nil
-}
-
-func TestRecordWaitsForAFreeChain(t *testing.T) {
-	t.Parallel()
-	recorder, _ := newTestRecorder(t)
-	for range maxChains {
-		recorder.slots <- struct{}{}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if _, err := recorder.appendToChain(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("error = %v, want the timeout", err)
-	}
-	<-recorder.slots
-	record(t, recorder, 1)
 }
 
 func TestReadLog(t *testing.T) {

@@ -333,21 +333,25 @@ func (s *Store) IsTokenFamilyActive(ctx context.Context, familyID string, now ti
 	return active, nil
 }
 
-// AppendAuditEvent inserts an encrypted audit record. The database trigger
-// rejects updates, deletes, and truncation.
-func (s *Store) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
-	var position *int64
-	if event.Chain != "" {
-		position = &event.Position
+// AppendAuditEvents inserts encrypted audit records in one transaction, so the disk of the
+// database is busy only once. The database triggers prevent any subsequent UPDATE or DELETE.
+func (s *Store) AppendAuditEvents(ctx context.Context, events ...store.AuditEvent) error {
+	// PostgreSQL runs a batch without BEGIN as one transaction.
+	batch := &pgx.Batch{}
+	for _, event := range events {
+		var position *int64
+		if event.Chain != "" {
+			position = &event.Position
+		}
+		batch.Queue(`
+			INSERT INTO audit_events (`+auditColumns+`)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			event.EventID, event.AgentID, event.EventType, event.OccurredAt,
+			event.KeyID, event.WrappedDEK, event.Nonce, event.Ciphertext,
+			nullableString(event.Chain), position,
+		)
 	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO audit_events (`+auditColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		event.EventID, event.AgentID, event.EventType, event.OccurredAt,
-		event.KeyID, event.WrappedDEK, event.Nonce, event.Ciphertext,
-		nullableString(event.Chain), position,
-	)
-	return mapStoreError(err)
+	return mapStoreError(s.pool.SendBatch(ctx, batch).Close())
 }
 
 const auditColumns = `event_id, agent_id, event_type, occurred_at, key_id,
