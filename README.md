@@ -76,6 +76,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 - **Try it on a running system.** In [trial mode](docs/reference.md#trial-mode), nothing is blocked, and you see what the policy would refuse.
 - **Tools cannot change behind your back.** If the MCP server changes a tool after somebody [approved it](docs/reference.md#approved-tools), agents can neither see nor call it.
 - **An audit trail you can keep.** Calls are redacted, encrypted with AES-256-GCM and written to PostgreSQL, where triggers block updates and deletes. [One command](docs/reference.md#read-the-audit-trail) reads and exports it, [another one](docs/reference.md#check-that-nothing-is-missing) finds missing or changed records, and each decision is also a log line for your SIEM.
+- **Fast.** It adds [less than a millisecond](docs/performance.md) to a call, with the audit record already on the disk. CI measures that for every change.
 - **Observable.** OpenTelemetry traces and a separate Prometheus listener, with no tokens or arguments in labels.
 
 ## Limitations

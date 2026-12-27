@@ -193,3 +193,24 @@ func BenchmarkRecord(b *testing.B) {
 		}
 	})
 }
+
+// Otherwise one record that waited almost too long would take the new ones with it.
+func TestRecordThatWaitedAlmostTooLong(t *testing.T) {
+	t.Parallel()
+	recorder, slow, results := busyRecorder(t, 3, func(int) any { return nil })
+	almost, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	recorder.mu.Lock()
+	recorder.waiting[0].ctx = almost
+	recorder.mu.Unlock()
+	for range maxChains {
+		slow.next <- nil
+	}
+	<-almost.Done()
+	slow.next <- nil
+	for i, err := range results() {
+		if err != nil {
+			t.Errorf("record %d: %v", i, err)
+		}
+	}
+}
