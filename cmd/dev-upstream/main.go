@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +25,14 @@ const (
 	writeLimit      = 10 * time.Second
 	idleLimit       = 30 * time.Second
 )
+
+// padding makes the results as long as those of a real tool, for the load test.
+var padding = strings.Repeat(" The customer cannot sign in since the update.", envInt("DEV_UPSTREAM_PADDING"))
+
+func envInt(name string) int {
+	number, _ := strconv.Atoi(os.Getenv(name))
+	return max(number, 0)
+}
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -129,7 +138,7 @@ func resultFor(method string, params json.RawMessage) string {
 		if name == "" {
 			name = "unknown"
 		}
-		textJSON, _ := json.Marshal("dev mock executed " + name)
+		textJSON, _ := json.Marshal("dev mock executed " + name + padding)
 		return fmt.Sprintf(`{"content":[{"type":"text","text":%s}]}`, textJSON)
 	default:
 		return `{"ok":true}`

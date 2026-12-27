@@ -1,0 +1,36 @@
+{
+  "version": "1.0",
+  "agents": [
+    {
+      "id": "support-triage",
+      "subject": "agent:support-triage",
+      "description": "The agent of the load test.",
+      "scopes": ["mcp:tools:read", "mcp:tools:call"],
+      "roles": ["support-agent"],
+      "attributes": { "tenant": "acme-dev", "clearance": "standard" }
+    }
+  ],
+  "tools": {
+    "tickets.read": {
+      "description": "Like in configs/policy.example.json, but without a rate limit.",
+      "requiredScopes": ["mcp:tools:read"],
+      "rules": [
+        {
+          "id": "allow-same-tenant-support",
+          "effect": "allow",
+          "roles": ["support-agent"],
+          "when": {
+            "all": [
+              { "attribute": "agent.attributes.tenant", "operator": "equals", "valueFrom": "arguments.tenant" },
+              { "attribute": "agent.attributes.clearance", "operator": "in", "value": ["standard", "elevated"] }
+            ]
+          }
+        }
+      ],
+      "redaction": [
+        { "argument": "arguments.customer.email", "strategy": "mask" },
+        { "argument": "arguments.internal_notes", "strategy": "remove" }
+      ]
+    }
+  }
+}

@@ -171,6 +171,8 @@ README demo                       -> docker compose -f demo/compose.yaml up --bu
 Guide for the first two weeks     -> scripts/test-guide.py runs its commands in order
 ```
 
+The `speed` job runs the [load test](performance.md) and fails if a call takes much longer than with the last release.
+
 The `chart` job runs `scripts/test-chart.sh`, which installs the Helm chart in a kind cluster and runs the README demo against it.
 
 Local equivalents: `gofmt -s -l .`, `go vet ./...`, `go test -race -cover ./...`, `golangci-lint run ./...`, `govulncheck ./...`, `bash scripts/e2e-demo.sh`, `python3 scripts/test-guide.py`, `docker build -t mcp-gateway:ci-test .`, and the Terraform targets `make tf-fmt tf-validate tf-lint tf-checkov`.
@@ -182,6 +184,7 @@ api/openapi.yaml                    OpenAPI 3.1.0 contract
 cmd/gateway/                        Gateway entrypoint and dependency wiring
 cmd/dev-upstream/                   Mock MCP upstream for local demos
 cmd/demo/                           Walkthrough client behind the README demo
+cmd/loadtest/                       Measures what the gateway costs
 configs/policy.example.json         Valid example policy document
 demo/                               Compose file and image for the README demo
 deploy/helm/                        Helm chart and its test files
@@ -191,6 +194,7 @@ internal/audit/                     Encrypted append-only audit recorder
 internal/config/                    Environment config and validation
 internal/contract/                  OpenAPI and policy schema contract tests
 internal/crypto/envelope/           AES-256-GCM envelope encryption + KeyWrapper
+internal/devagent/                  The agent of the demo and the load test
 internal/guardrails/                JSON-RPC validation, rate limiting, PII redaction
 internal/oauth/                     OAuth 2.1 service, Ed25519 JWT, HTTP handlers
 internal/observability/             OpenTelemetry tracing, Prometheus metrics, slog correlation, HTTP middleware
@@ -199,6 +203,7 @@ internal/problem/                   RFC 9457 Problem Details writer
 internal/server/                    HTTP server, MCP proxy, metrics listener, graceful shutdown
 internal/store/                     Store interface; memory and PostgreSQL implementations
 internal/tools/                     Approved tool definitions, and the client that asks the MCP server for its tools
+loadtest/                           Compose file of the load test
 migrations/                         Embedded PostgreSQL up/down migrations
 scripts/e2e-demo.sh                 Automated local end-to-end curl demo
 scripts/test-chart.sh               Installs the Helm chart in a kind cluster and tests it
@@ -208,6 +213,6 @@ schemas/                            Embedded Draft 2020-12 policy schema
 
 ## Releasing
 
-1. Add a `## <version>` section to [`CHANGELOG.md`](../CHANGELOG.md). It becomes the release notes. Update the image tag in the README and in `examples/*/compose.yaml`.
+1. Add a `## <version>` section to [`CHANGELOG.md`](../CHANGELOG.md). It becomes the release notes. Update the image tag in the README and in `examples/*/compose.yaml`. After the release, do the same in `loadtest/compose.yaml`.
 2. After CI passes on `main`, tag that commit: `git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0`.
 3. [`release.yml`](../.github/workflows/release.yml) pushes the image and the Helm chart and creates a **draft** release with the binaries. Check the draft, then publish it.

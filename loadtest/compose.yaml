@@ -1,0 +1,110 @@
+# Measures what the gateway costs, compared with a direct connection to the MCP server and
+# with the last release. docs/performance.md explains the numbers.
+#
+#   docker compose -f loadtest/compose.yaml up --build --exit-code-from loadtest
+#   docker compose -f loadtest/compose.yaml down -v
+name: mcp-gateway-loadtest
+
+x-app: &app
+  image: mcp-gateway-loadtest
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
+x-gateway: &gateway
+  read_only: true
+  attach: false
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  # A small pod
+  cpus: 1
+  mem_limit: 512m
+  volumes:
+    - ./policy.json:/etc/gateway/policy.json:ro
+  depends_on:
+    postgres:
+      condition: service_healthy
+    upstream:
+      condition: service_started
+
+x-settings: &settings
+  GATEWAY_POLICY_PATH: /etc/gateway/policy.json
+  GATEWAY_UPSTREAM_MCP_URL: http://upstream:9000/mcp
+  GATEWAY_ACCESS_TOKEN_TTL: 4h
+  # Password: demo-only
+  GATEWAY_APPROVERS: >-
+    [{"username": "demo", "agents": ["support-triage"],
+    "password_hash": "$$2y$$10$$aRPH9yw5rt9jwCpimtKUGOzaFwq4qjYWXON673FugMjhloyKDIQGG"}]
+
+services:
+  postgres:
+    attach: false
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo-only
+      POSTGRES_DB: last
+    # On a real disk, because PostgreSQL waits for it with every audit record
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro
+    healthcheck:
+      # TCP, because the image's first-run setup server only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demo", "-d", "last"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  upstream:
+    <<: *app
+    attach: false
+    entrypoint: ["/app/dev-upstream"]
+    environment:
+      DEV_UPSTREAM_ADDR: ":9000"
+      DEV_UPSTREAM_PADDING: "45" # about 2 KB
+
+  last-release:
+    <<: *gateway
+    image: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.1
+    environment:
+      <<: *settings
+      GATEWAY_DATABASE_URL: postgres://demo:demo-only@postgres:5432/last?sslmode=disable
+      GATEWAY_OAUTH_ISSUER: http://last-release:8080
+      GATEWAY_AUDIENCE: http://last-release:8080/mcp
+
+  gateway:
+    <<: *gateway
+    image: mcp-gateway-loadtest
+    pull_policy: never
+    entrypoint: ["/app/gateway"]
+    environment:
+      <<: *settings
+      GATEWAY_DATABASE_URL: postgres://demo:demo-only@postgres:5432/this?sslmode=disable
+      GATEWAY_OAUTH_ISSUER: http://gateway:8080
+      GATEWAY_AUDIENCE: http://gateway:8080/mcp
+
+  loadtest:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    entrypoint: ["/app/loadtest"]
+    environment:
+      LOADTEST_TARGETS: >-
+        [{"name": "Without a gateway", "url": "http://upstream:9000"},
+        {"name": "Last release", "url": "http://last-release:8080", "database": "postgres://demo:demo-only@postgres:5432/last?sslmode=disable"},
+        {"name": "This version", "url": "http://gateway:8080", "database": "postgres://demo:demo-only@postgres:5432/this?sslmode=disable"}]
+      LOADTEST_USERNAME: demo
+      LOADTEST_PASSWORD: demo-only
+      LOADTEST_ROUNDS: ${LOADTEST_ROUNDS:-5}
+      LOADTEST_ROUND: ${LOADTEST_ROUND:-4s}
+      LOADTEST_MAX_SLOWDOWN: ${LOADTEST_MAX_SLOWDOWN:-1.5}
+    depends_on:
+      - last-release
+      - gateway
+
+volumes:
+  database:

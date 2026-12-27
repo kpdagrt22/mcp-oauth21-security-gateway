@@ -142,6 +142,24 @@ jobs:
       - name: Run the guide for the first two weeks
         run: GATEWAY_IMAGE=mcp-gateway:ci-test python3 scripts/test-guide.py
 
+  speed:
+    name: speed
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the speed with the last release
+        shell: bash # with pipefail, so that tee does not hide a failure
+        env:
+          LOADTEST_ROUNDS: 5
+        run: |
+          docker compose -f loadtest/compose.yaml up --build --no-log-prefix --exit-code-from loadtest | tee loadtest.log
+          grep -E '^(\*\*|\||$)' loadtest.log | cat -s >> "$GITHUB_STEP_SUMMARY"
+
   chart:
     name: chart
     runs-on: ubuntu-latest

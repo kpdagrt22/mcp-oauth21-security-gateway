@@ -1,11 +1,12 @@
-# Demo image only: the gateway plus the mock MCP upstream and the walkthrough.
+# For the demo and the load test only: the gateway, the mock MCP upstream, and the program
+# that calls them.
 # The deployable image is built from the Dockerfile in the repository root.
 FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/gateway ./cmd/dev-upstream ./cmd/demo
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/gateway ./cmd/dev-upstream ./cmd/demo ./cmd/loadtest
 
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app
