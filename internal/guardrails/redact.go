@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -34,65 +33,12 @@ func NewRedactor(hashKey []byte) (*Redactor, error) {
 	return &Redactor{hashKey: keyCopy}, nil
 }
 
-type scrubPattern struct {
-	replacement string
-	pattern     *regexp.Regexp
-}
-
-var piiPatterns = []scrubPattern{
-	{
-		replacement: "[REDACTED:email]",
-		pattern:     regexp.MustCompile(`(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b`),
-	},
-	{
-		replacement: "Bearer [REDACTED:token]",
-		pattern:     regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b`),
-	},
-	{
-		replacement: "[REDACTED:token]",
-		pattern:     regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
-	},
-	{
-		replacement: "[REDACTED:secret]",
-		pattern:     regexp.MustCompile(`(?i)\b(?:api[_-]?key|apikey|secret|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*["']?[A-Za-z0-9._\-]{8,}["']?`),
-	},
-	{
-		replacement: "[REDACTED:secret]",
-		pattern:     regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b`),
-	},
-	{
-		replacement: "[REDACTED:government_id]",
-		pattern:     regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`),
-	},
-	{
-		replacement: "[REDACTED:card]",
-		pattern:     regexp.MustCompile(`\b(?:\d[ -]?){12,18}\d\b`),
-	},
-	{
-		replacement: "[REDACTED:government_id]",
-		pattern:     regexp.MustCompile(`\b\d{4}\s\d{4}\s\d{4}\b`),
-	},
-	{
-		replacement: "[REDACTED:government_id]",
-		pattern:     regexp.MustCompile(`\b[A-Z]{1,2}\d{7,9}\b`),
-	},
-	{
-		replacement: "[REDACTED:phone]",
-		pattern:     regexp.MustCompile(`(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}\b`),
-	},
-	{
-		replacement: "[REDACTED:phone]",
-		pattern:     regexp.MustCompile(`\+\d{1,3}[\s.-]?\d{6,14}\b`),
-	},
-}
-
 // ScrubString removes sensitive patterns from a single string.
 func (r *Redactor) ScrubString(value string) string {
-	out := value
-	for _, item := range piiPatterns {
-		out = item.pattern.ReplaceAllString(out, item.replacement)
+	for i := range piiPatterns {
+		value = piiPatterns[i].replaceIn(value)
 	}
-	return out
+	return value
 }
 
 // Scrub returns a deep copy of value with secret/PII patterns removed from
