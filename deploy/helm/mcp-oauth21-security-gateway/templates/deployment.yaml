@@ -89,6 +89,11 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ .Values.secretName }}
+          lifecycle:
+            # The cluster still sends requests to a pod for a moment after it told it to stop.
+            preStop:
+              sleep:
+                seconds: 5
           startupProbe:
             httpGet:
               path: /healthz

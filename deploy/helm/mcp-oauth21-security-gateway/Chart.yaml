@@ -4,6 +4,8 @@ description: A gateway that decides which AI agent may call which MCP tool.
 type: application
 # The release workflow sets the version and the appVersion.
 version: 0.0.0
+# For the pause before a pod stops
+kubeVersion: ">=1.30.0-0"
 home: https://github.com/kpdagrt22/mcp-oauth21-security-gateway
 sources:
   - https://github.com/kpdagrt22/mcp-oauth21-security-gateway

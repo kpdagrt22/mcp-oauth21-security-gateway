@@ -1,6 +1,6 @@
 # Helm chart
 
-Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../../../README.md#the-policy-behind-it) and an MCP server that the cluster can reach.
+Runs the gateway in Kubernetes 1.30 or newer. You need a PostgreSQL database, a [policy](../../../README.md#the-policy-behind-it) and an MCP server that the cluster can reach.
 
 ## Install
 
@@ -39,7 +39,7 @@ Runs the gateway in Kubernetes. You need a PostgreSQL database, a [policy](../..
 
 - **Settings:** [`values.yaml`](values.yaml) explains each one. Everything else from the [reference](../../../docs/reference.md#configuration) goes into `env`, for example `--set env.GATEWAY_UPSTREAM_TIMEOUT=12s`.
 - **Several pods work,** because sessions and [rate limits](../../../docs/reference.md#rate-limits) are in the database.
-- **A new policy** restarts the pods with `helm upgrade`. If the policy is invalid, the new pods do not start and the old ones keep running.
+- **A new policy** restarts the pods with `helm upgrade`, one after the other and without losing a request. If the policy is invalid, the new pods do not start and the old ones keep running.
 - **Several MCP servers:** use `servers` instead of `upstreamUrl`, `policy` and `approvedTools`. Each one has its own address, for example `https://mcp.example.com/mcp/github`. See [Several MCP servers](../../../docs/reference.md#several-mcp-servers).
 
   ```bash

@@ -129,8 +129,23 @@ fi
 kubectl label pod other app=demo --overwrite
 fetch other "${GATEWAY}:8080/readyz"
 
-step "Upgrade to two MCP servers"
+step "Upgrade to two MCP servers without losing a request"
+kubectl exec other -- sh -c 'for i in 1 2 3 4; do
+  while [ ! -e /tmp/stop ]; do
+    if wget -q -T 5 -O /dev/null "$0"; then echo answered; else echo lost; fi
+    sleep 0.05
+  done &
+done; wait' "http://${GATEWAY}:8080/healthz" > "${work}/requests" 2>&1 &
+requests=$!
 helm upgrade gateway "${CHART}" "${several[@]}" --wait --timeout 3m
+sleep 10 # until the old pods are gone
+kubectl exec other -- touch /tmp/stop
+wait "${requests}"
+sort "${work}/requests" | uniq -c
+if grep -q -v '^answered$' "${work}/requests" || ! grep -q '^answered$' "${work}/requests"; then
+  echo "error: the upgrade lost requests" >&2
+  exit 1
+fi
 for server in tickets archive; do
   fetch other "${GATEWAY}:8080/.well-known/oauth-protected-resource/mcp/${server}" | grep -F "/mcp/${server}\""
 done
