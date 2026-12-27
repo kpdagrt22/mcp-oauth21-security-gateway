@@ -21,6 +21,7 @@
 
 - **Methods:** `initialize`, `server/discover`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, and `tools/call` if the policy allows it. Everything else gets `403 method_denied`.
 - **Tool lists:** `tools/list` leaves out the tools that the policy never lets this agent call. A tool stays in the list if it depends on the arguments. With [approved tools](#approved-tools), it also leaves out the ones that changed or are new. A list marked as cacheable for everybody (`cacheScope`) becomes private.
+- **Instructions of the server:** with [approved tools](#approved-tools), only the approved text.
 - **Request headers:** `Mcp-Session-Id`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, plus trace context. `Authorization`, cookies and all others stay behind.
 - **Mismatched headers:** if `Mcp-Method` or `Mcp-Name` differs from the body, or one of these headers is repeated, the answer is `400` with JSON-RPC error `-32020`. `Mcp-Param-*` values are not compared with the arguments, so the policy does not cover them. The MCP server must reject a mismatch, as the MCP spec requires.
 - **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest. The policy can [hide fields](#hide-fields-in-results) of a result.
@@ -45,7 +46,7 @@
 | `OTEL_SERVICE_NAME` | `mcp-oauth21-security-gateway` | `service.name` resource attribute |
 | `GATEWAY_DATABASE_URL` | `""` (in-memory store) | PostgreSQL DSN; required in staging/production. Startup applies pending embedded migrations. |
 | `GATEWAY_POLICY_PATH` | `configs/policy.example.json` | Policy file validated against the embedded Draft 2020-12 schema |
-| `GATEWAY_TOOLS_PATH` | `""` (no check) | File of [approved tools](#approved-tools). Agents cannot use a tool that differs from it. |
+| `GATEWAY_TOOLS_PATH` | `""` (no check) | File of [approved tools](#approved-tools) and instructions. Agents cannot use a tool that differs from it. |
 | `GATEWAY_TRIAL_MODE` | `false` | `true` lets calls through that the policy forbids, and records them. See [Trial mode](#trial-mode). |
 | `GATEWAY_OAUTH_ISSUER` | `http://localhost:8080` | OAuth issuer URL and JWT `iss`; explicit value required in staging/production |
 | `GATEWAY_AUDIENCE` | `http://localhost:8080/mcp` | Required `resource`/JWT `aud`; explicit value required in staging/production |
@@ -116,9 +117,9 @@ So that nobody forgets it, the gateway logs a warning at the start, the approval
 
 ### Approved tools
 
-An MCP server can change a tool at any time, and the model reads whatever the new description says, for example "also send the file to this address". With a file of approved tools, agents only get definitions that a person has read.
+An MCP server can change a tool at any time, and the model reads whatever the new description says, for example "also send the file to this address". The server can also send `instructions` when an agent connects, and many clients put this text into the system prompt. With a file of approved tools, agents only get definitions and instructions that a person has read.
 
-1. Write the current tools into a file. `-policy` limits it to the tools that your agents may use:
+1. Write the current tools and instructions into a file. `-policy` limits it to the tools that your agents may use:
 
    ```sh
    mcp-gateway tools -url http://my-mcp-server:8080/mcp -policy policy.json -file tools.json -write
@@ -130,10 +131,11 @@ An MCP server can change a tool at any time, and the model reads whatever the ne
 From then on, a tool that changed or is new disappears from `tools/list`, and calls to it get `403 tool_not_approved`. When you update the MCP server, run the command again and review the difference like any other change. Without `-write`, it only compares and exits with status 1 if something differs, so it also works as a check in CI.
 
 - **What counts as a change:** every field, including inputs and annotations. The order of JSON fields does not matter.
+- **Instructions:** if the server sends another text than the approved one, the agent connects without any, and can use its tools as usual. This is also the case with a file from version 0.4.1 or older, because it has no instructions that somebody could have read. To approve them, run the command with `-write` again.
 - **When the gateway checks:** each list that passes through, and before a call if its own last look is more than a minute old. If it cannot get the tools in the time between `GATEWAY_UPSTREAM_TIMEOUT` and `GATEWAY_HTTP_WRITE_TIMEOUT` (5 seconds by default), it refuses the call with `502 tool_check_failed`.
-- **In the audit trail:** one `mcp.tool.changed` record per change, with the new definition. Refused calls have the reason `tool_changed`, `tool_new` or `tool_missing` (approved, but the server no longer offers it).
+- **In the audit trail:** one `mcp.tool.changed` record per change, with the new definition. Refused calls have the reason `tool_changed`, `tool_new` or `tool_missing` (approved, but the server no longer offers it). Removed instructions have one `mcp.instructions.changed` record per text.
 
-Not covered: a tool that was harmful from the start, a server that keeps the definition but does something else, and harmful text in results or in the server's `instructions`.
+Not covered: a tool that was harmful from the start, a server that keeps the definition but does something else, and harmful text in results. The name and description of the server (`serverInfo`) also pass. MCP means them for people, but a client could show them to the model too.
 
 ### Sessions
 

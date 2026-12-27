@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"unicode"
 	"unicode/utf16"
 
@@ -39,9 +40,11 @@ type Tool struct {
 	Definition json.RawMessage
 }
 
-// Approved holds the approved definition of each tool.
+// Approved holds the approved definition of each tool, and the approved instructions of
+// the MCP server.
 type Approved struct {
-	definitions map[string]map[string]any
+	definitions  map[string]map[string]any
+	instructions string
 }
 
 // LoadFile reads a file that Render wrote.
@@ -65,10 +68,25 @@ func Parse(raw []byte) (*Approved, error) {
 	}
 	file, _ := value.(map[string]any)
 	definitions, ok := file["tools"].(map[string]any)
-	if !ok || len(file) != 1 {
-		return nil, errors.New(`want an object with the one key "tools", which contains an object`)
+	instructions, hasInstructions := file["instructions"]
+	if !ok || len(file) > 2 || len(file) == 2 && !hasInstructions {
+		return nil, errors.New(`want an object with "tools", which contains an object, and optionally "instructions"`)
 	}
 	approved := &Approved{definitions: make(map[string]map[string]any, len(definitions))}
+	if hasInstructions {
+		lines, ok := instructions.([]any)
+		for i, line := range lines {
+			text, isText := line.(string)
+			ok = ok && isText
+			if i > 0 {
+				approved.instructions += "\n"
+			}
+			approved.instructions += text
+		}
+		if !ok {
+			return nil, errors.New("the instructions must be a list of lines")
+		}
+	}
 	for name, value := range definitions {
 		definition, _ := value.(map[string]any)
 		if name == "" || definition["name"] != name {
@@ -87,6 +105,20 @@ func (a *Approved) Names() []string {
 // Definition returns the approved definition as JSON.
 func (a *Approved) Definition(name string) (json.RawMessage, error) {
 	return json.Marshal(a.definitions[name])
+}
+
+// CompareInstructions checks the text that the server sends when a client connects.
+func (a *Approved) CompareInstructions(offered string) Status {
+	switch {
+	case offered == a.instructions:
+		return Unchanged
+	case a.instructions == "":
+		return New
+	case offered == "":
+		return Missing
+	default:
+		return Changed
+	}
 }
 
 // Compare checks each tool of a tools/list result. The order of JSON fields and
@@ -164,8 +196,9 @@ func equal(a, b any) bool {
 }
 
 // Render writes the definitions as a file for Parse: sorted and indented, so
-// that a pull request shows what changed.
-func Render(offered []json.RawMessage) ([]byte, error) {
+// that a pull request shows what changed. Without instructions, version 0.4.1 can
+// read the file too.
+func Render(offered []json.RawMessage, instructions string) ([]byte, error) {
 	definitions := make(map[string]any, len(offered))
 	for _, raw := range offered {
 		value, err := guardrails.DecodeUnambiguousJSON(raw)
@@ -186,7 +219,11 @@ func Render(offered []json.RawMessage) ([]byte, error) {
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(map[string]any{"tools": definitions}); err != nil {
+	file := map[string]any{"tools": definitions}
+	if instructions != "" {
+		file["instructions"] = strings.Split(instructions, "\n") // a diff shows the changed line
+	}
+	if err := encoder.Encode(file); err != nil {
 		return nil, fmt.Errorf("encode tools: %w", err)
 	}
 	return ShowHidden(out.Bytes()), nil

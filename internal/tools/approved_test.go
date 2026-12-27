@@ -11,7 +11,7 @@ const readTool = `{"name":"tickets.read","description":"Reads a ticket","inputSc
 
 func approve(t *testing.T, definitions ...string) *Approved {
 	t.Helper()
-	content, err := Render(rawTools(definitions...))
+	content, err := Render(rawTools(definitions...), "")
 	if err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
@@ -88,11 +88,16 @@ func TestRenderIsEasyToReview(t *testing.T) {
 		`{"name":"b","description":"Größe < 5 & \"ok\"\nline 2","inputSchema":{"type":"object"}}`,
 		// A zero-width space, a tag character and a variation selector.
 		"{\"name\":\"a\",\"description\":\"Hi\u200b\U000E0041\uFE0F\"}",
-	))
+	), "Use a & b.\r\n\n\tNever c\u200b.")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const want = `{
+  "instructions": [
+    "Use a & b.\r",
+    "",
+    "\tNever c\u200b."
+  ],
   "tools": {
     "a": {
       "description": "Hi\u200b\udb40\udc41\ufe0f",
@@ -119,6 +124,36 @@ func TestRenderIsEasyToReview(t *testing.T) {
 	if tool := approved.Compare(offered)[0]; tool.Status != Unchanged {
 		t.Errorf("after Render and Parse, the tool is %s", tool.Status)
 	}
+	if status := approved.CompareInstructions("Use a & b.\r\n\n\tNever c\u200b."); status != Unchanged {
+		t.Errorf("after Render and Parse, the instructions are %s", status)
+	}
+}
+
+func TestCompareInstructions(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		file, offered string
+		want          Status
+	}{
+		{`{"tools":{}}`, "", Unchanged}, // a file from version 0.4.1
+		{`{"tools":{}}`, "Use a.", New},
+		{`{"tools":{},"instructions":["Use a."]}`, "Use a.", Unchanged},
+		{`{"tools":{},"instructions":["Use a."]}`, "Use a. ", Changed},
+		{`{"tools":{},"instructions":["Use a.",""]}`, "Use a.", Changed},
+		{`{"tools":{},"instructions":["Use a."]}`, "", Missing},
+	} {
+		approved, err := Parse([]byte(test.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := approved.CompareInstructions(test.offered); got != test.want {
+			t.Errorf("%s and %q: %s, want %s", test.file, test.offered, got, test.want)
+		}
+	}
+	// Then an older gateway can still read the file.
+	if content, err := Render(nil, ""); err != nil || strings.Contains(string(content), "instructions") {
+		t.Errorf("Render() without instructions = %s, %v", content, err)
+	}
 }
 
 func TestRenderRefusesUnclearTools(t *testing.T) {
@@ -129,7 +164,7 @@ func TestRenderRefusesUnclearTools(t *testing.T) {
 		"field twice": rawTools(`{"name":"a","description":"x","description":"y"}`),
 		"no object":   rawTools(`"a"`),
 	} {
-		if content, err := Render(offered); err == nil {
+		if content, err := Render(offered, ""); err == nil {
 			t.Errorf("%s: Render() = %s, want an error", name, content)
 		}
 	}
@@ -150,6 +185,11 @@ func TestParseRefusesInvalidFiles(t *testing.T) {
 		"invalid UTF-8":  "{\"tools\":{\"a\xff\":{\"name\":\"a\xff\"}}}",
 		"not even JSON":  `tools`,
 		"unclosed value": `{"tools":{}`,
+		"not as lines":   `{"tools":{},"instructions":"Use a."}`,
+		"not only text":  `{"tools":{},"instructions":["Use a.",1]}`,
+		"no list":        `{"tools":{},"instructions":null}`,
+		"third key":      `{"tools":{},"instructions":[],"other":1}`,
+		"without tools":  `{"instructions":[],"other":{}}`,
 	} {
 		if _, err := Parse([]byte(content)); err == nil {
 			t.Errorf("%s: Parse() error = nil", name)

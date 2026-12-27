@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,8 @@ type toolCheck struct {
 	at       time.Time // of the last check
 	status   map[string]tools.Status
 	reported map[string]string // the last reported definition of each tool
+	// The last reported instructions, or empty if they are as approved.
+	reportedInstructions string
 }
 
 func newToolCheck() *toolCheck {
@@ -138,6 +141,49 @@ func (s *Server) reportTools(ctx context.Context, principal policy.Principal, co
 		}
 		s.recordBestEffort(ctx, "mcp.tool.changed", principal, record)
 	}
+}
+
+// approveInstructions removes the instructions of the MCP server from the response to a
+// client that connects, unless a person has approved this text. Many clients put it into
+// the system prompt.
+func (s *Server) approveInstructions(ctx context.Context, principal policy.Principal, body []byte) ([]byte, error) {
+	return changeResult(body, func(result map[string]json.RawMessage) error {
+		for key := range result {
+			// Some JSON parsers ignore letter case. They must not find another text.
+			if key != "instructions" && strings.EqualFold(key, "instructions") {
+				return errors.New("the result has two instructions")
+			}
+		}
+		text := string(result["instructions"]) // if it is not a text, nobody has approved it
+		_ = json.Unmarshal(result["instructions"], &text)
+		status := s.deps.ApprovedTools.CompareInstructions(text)
+		if status != tools.Unchanged {
+			delete(result, "instructions")
+		}
+		s.reportInstructions(ctx, principal, status, text)
+		return nil
+	})
+}
+
+// reportInstructions records a text that the gateway has removed, once.
+func (s *Server) reportInstructions(ctx context.Context, principal policy.Principal, status tools.Status, text string) {
+	removed := status == tools.Changed || status == tools.New
+	s.toolCheck.mu.Lock()
+	known := s.toolCheck.reportedInstructions
+	if s.toolCheck.reportedInstructions = ""; removed {
+		s.toolCheck.reportedInstructions = text
+	}
+	s.toolCheck.mu.Unlock()
+	if !removed || text == known {
+		return
+	}
+	encoded, _ := json.Marshal(text) // a text always works
+	s.recordBestEffort(context.WithoutCancel(ctx), "mcp.instructions.changed", principal, map[string]any{
+		"outcome": "removed",
+		"reason":  "instructions_" + string(status),
+		// The evidence, so it is not redacted, like the definition of a tool.
+		"instructions": json.RawMessage(tools.ShowHidden(encoded)),
+	})
 }
 
 // approvedTools returns the approved definitions of the offered tools and leaves

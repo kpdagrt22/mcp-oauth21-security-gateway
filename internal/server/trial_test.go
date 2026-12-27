@@ -125,7 +125,7 @@ func TestTrialModeStaysStrictOtherwise(t *testing.T) {
 	t.Parallel()
 	env, upstream := newApprovedToolsEnv(t)
 	upstream.offer(readTool, updateTool, otherTool)
-	content, err := tools.Render([]json.RawMessage{json.RawMessage(updateTool), json.RawMessage(otherTool)})
+	content, err := tools.Render([]json.RawMessage{json.RawMessage(updateTool), json.RawMessage(otherTool)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

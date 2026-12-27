@@ -16,6 +16,7 @@ The policy decides by the name of a tool. The MCP server can change what is behi
 - **The gateway looks at the tools itself** before a call, at most once a minute. Agents ask for the list when they connect, and may then work for hours.
 - **If it cannot check, it refuses the call.** Otherwise a server could switch the check off by not answering.
 - A tool that the server does not list is refused too, because there is nothing to compare.
+- **The file also has the `instructions` of the server** (added on 2026-12-27). Another text is removed, and the agent still connects, because its tools are safe without it. A file without instructions approves none.
 
 ## Alternatives
 
@@ -29,4 +30,4 @@ The policy decides by the name of a tool. The MCP server can change what is behi
 - An update of the MCP server needs an update of the file. Until then, agents work without the changed tools.
 - A change can go unnoticed for up to a minute, but only for calls. Agents never see a changed definition.
 - One call per minute and pod takes a little longer, and the MCP server gets a few more requests.
-- Not covered: a tool that was harmful from the start, the same definition with other behavior, results, and the server's `instructions`.
+- Not covered: a tool that was harmful from the start, the same definition with other behavior, and results.

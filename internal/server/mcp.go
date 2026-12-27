@@ -365,6 +365,14 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 			return
 		}
 	}
+	if s.deps.ApprovedTools != nil && (request.Method == "initialize" || request.Method == "server/discover") {
+		if body, err = s.approveInstructions(ctx, principal, body); err != nil {
+			recordFailure("invalid_response")
+			s.logger.WarnContext(ctx, "upstream returned an invalid answer to a client that connects", "agent_id", principal.Agent.ID, "error", err)
+			problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid result.")
+			return
+		}
+	}
 	record := map[string]any{"outcome": "allowed"}
 	if body, err = s.hideFields(toolName, body, record); err != nil {
 		recordFailure("invalid_response")

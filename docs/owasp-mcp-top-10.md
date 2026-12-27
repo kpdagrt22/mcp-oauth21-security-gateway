@@ -69,6 +69,7 @@ Each protection below names the test that proves it. A test in CI checks that th
 | Agents get the definition of a tool that you have approved, or nothing | [`TestChangedToolIsHiddenAndRefused`](../internal/server/approvedtools_test.go) |
 | A change is also found if no agent asks for the list | [`TestChangeIsFoundWithoutToolsList`](../internal/server/approvedtools_test.go) |
 | If the gateway cannot check the tools, it refuses the call | [`TestCallIsRefusedIfTheToolsCannotBeChecked`](../internal/server/approvedtools_test.go) |
+| The `instructions` of the server, which many clients put into the system prompt, only reach agents if you have approved this text | [`TestOnlyApprovedInstructionsReachAgents`](../internal/server/approvedtools_test.go) |
 | A server cannot hide a second list of tools in its answer | [`TestSecondToolListIsRemoved`](../internal/server/approvedtools_test.go) |
 | The file shows characters that you would not see otherwise | [`TestRenderIsEasyToReview`](../internal/tools/approved_test.go) |
 
@@ -76,7 +77,7 @@ Each protection below names the test that proves it. A test in CI checks that th
 
 - **A tool that was harmful from the start,** if you approve it. The gateway does not judge the text.
 - A server that keeps the definition but does something else
-- Harmful text in results, see [MCP06](#mcp06-intent-flow-subversion), or in the `instructions` of the server ([#62](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/62))
+- Harmful text in results, see [MCP06](#mcp06-intent-flow-subversion)
 - The approval is not a signature. Whoever can change the file can approve a tool, so protect it with reviews in your version control.
 
 ## MCP04: Software supply chain attacks and dependency tampering

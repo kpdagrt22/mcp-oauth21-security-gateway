@@ -20,7 +20,7 @@ const (
 	maxErrorText     = 200
 )
 
-// Client asks an MCP server for the tools that it offers.
+// Client asks an MCP server for the tools that it offers, and for its instructions.
 type Client struct {
 	HTTP     *http.Client
 	URL      string
@@ -54,23 +54,72 @@ func (c *Client) clientInfo() map[string]any {
 	return map[string]any{"name": "mcp-oauth21-security-gateway", "version": c.Version}
 }
 
-func (c *Client) listStateless(ctx context.Context) ([]json.RawMessage, error) {
+// Instructions returns the text that the server sends to each client that connects, or
+// an empty text. Call it after List, which finds out what the server speaks.
+func (c *Client) Instructions(ctx context.Context) (string, error) {
+	var statelessErr error
+	if !c.needsHandshake.Load() {
+		var raw json.RawMessage
+		header, params := c.stateless("server/discover")
+		if raw, _, statelessErr = c.call(ctx, header, 1, "server/discover", params); statelessErr == nil {
+			return instructionsOf(raw)
+		}
+		// An older server can answer tools/list without a handshake, but this method
+		// is new.
+	}
+	raw, received, err := c.initialize(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the instructions of the server: %w", errors.Join(statelessErr, err))
+	}
+	if session := received.Get("Mcp-Session-Id"); session != "" {
+		header := http.Header{}
+		header.Set("Mcp-Session-Id", session)
+		c.endSession(ctx, header)
+	}
+	return instructionsOf(raw)
+}
+
+func instructionsOf(result json.RawMessage) (string, error) {
+	var members map[string]json.RawMessage // a struct would ignore letter case
+	if err := json.Unmarshal(result, &members); err != nil {
+		return "", fmt.Errorf("read the instructions of the server: %w", err)
+	}
+	var instructions string
+	if raw, ok := members["instructions"]; ok {
+		if err := json.Unmarshal(raw, &instructions); err != nil {
+			return "", fmt.Errorf("read the instructions of the server: %w", err)
+		}
+	}
+	return instructions, nil
+}
+
+// stateless returns what each request needs in the version without a handshake.
+func (c *Client) stateless(method string) (http.Header, map[string]any) {
 	header := http.Header{}
 	header.Set("Mcp-Protocol-Version", statelessVersion)
-	header.Set("Mcp-Method", "tools/list")
-	return c.pages(ctx, header, map[string]any{"_meta": map[string]any{
+	header.Set("Mcp-Method", method)
+	return header, map[string]any{"_meta": map[string]any{
 		"io.modelcontextprotocol/protocolVersion":    statelessVersion,
 		"io.modelcontextprotocol/clientInfo":         c.clientInfo(),
 		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
-	}})
+	}}
 }
 
-func (c *Client) listWithHandshake(ctx context.Context) ([]json.RawMessage, error) {
-	raw, received, err := c.call(ctx, nil, 1, "initialize", map[string]any{
+func (c *Client) listStateless(ctx context.Context) ([]json.RawMessage, error) {
+	header, params := c.stateless("tools/list")
+	return c.pages(ctx, header, params)
+}
+
+func (c *Client) initialize(ctx context.Context) (json.RawMessage, http.Header, error) {
+	return c.call(ctx, nil, 1, "initialize", map[string]any{
 		"protocolVersion": handshakeVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      c.clientInfo(),
 	})
+}
+
+func (c *Client) listWithHandshake(ctx context.Context) ([]json.RawMessage, error) {
+	raw, received, err := c.initialize(ctx)
 	if err != nil {
 		return nil, err
 	}

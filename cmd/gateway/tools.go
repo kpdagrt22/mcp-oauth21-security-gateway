@@ -23,9 +23,10 @@ import (
 
 const toolsUsage = `Usage: mcp-gateway tools -url <MCP server> -file <file> [options]
 
-Compares the tools of an MCP server with a file of approved tools. The exit
-status is 1 if they differ. With -write, it puts the current tools into the
-file instead. Read the changes, for example with git diff, before you use it.
+Compares the tools of an MCP server, and its instructions for agents, with a file
+of approved tools. The exit status is 1 if they differ. With -write, it puts the
+current ones into the file instead. Read the changes, for example with git diff,
+before you use it.
 
 Options:
 `
@@ -90,6 +91,10 @@ func toolsCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	instructions, err := client.Instructions(ctx)
+	if err != nil {
+		return err
+	}
 
 	compared := approved.Compare(offered)
 	compared = append(compared, approved.Missing(compared)...)
@@ -108,8 +113,12 @@ func toolsCommand(args []string, stdout, stderr io.Writer) error {
 			_, _ = fmt.Fprintln(stdout, strings.TrimSpace(line))
 		}
 	}
+	if status := approved.CompareInstructions(instructions); status != tools.Unchanged {
+		differences++
+		_, _ = fmt.Fprintf(stdout, "%-8s instructions of the server\n", status)
+	}
 	if *write {
-		content, err := tools.Render(definitions)
+		content, err := tools.Render(definitions, instructions)
 		if err != nil {
 			return err
 		}

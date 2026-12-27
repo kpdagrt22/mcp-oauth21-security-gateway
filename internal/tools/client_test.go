@@ -190,3 +190,46 @@ func TestListStopsIfTheServerDoesNotAnswer(t *testing.T) {
 		t.Errorf("requests = %q, want no second attempt", got)
 	}
 }
+
+func TestInstructions(t *testing.T) {
+	t.Parallel()
+	notFound := func(w http.ResponseWriter, body request) {
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown method"}}`, body.ID)
+	}
+	for name, test := range map[string]struct {
+		handshake bool // List has found out that the server needs it
+		answers   map[string]string
+		want      string
+		wantErr   string
+		requests  []string
+	}{
+		"without handshake": {false, map[string]string{"server/discover": `{"instructions":"Use a."}`}, "Use a.", "", []string{"POST server/discover"}},
+		"with handshake": {true, map[string]string{"initialize": `{"protocolVersion":"x","instructions":"Use a."}`}, "Use a.", "",
+			[]string{"POST initialize", "DELETE"}},
+		"older server that needs no handshake": {false, map[string]string{"initialize": `{"protocolVersion":"x","instructions":"Use a."}`}, "Use a.", "",
+			[]string{"POST server/discover", "POST initialize", "DELETE"}},
+		"none":     {false, map[string]string{"server/discover": `{"Instructions":"Use b."}`}, "", "", []string{"POST server/discover"}},
+		"no text":  {false, map[string]string{"server/discover": `{"instructions":["Use a."]}`}, "", "cannot unmarshal", []string{"POST server/discover"}},
+		"no reply": {false, nil, "", "unknown method", []string{"POST server/discover", "POST initialize"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, log := newClient(t, func(w http.ResponseWriter, r *http.Request, body request) {
+				if result, ok := test.answers[body.Method]; ok {
+					w.Header().Set("Mcp-Session-Id", map[string]string{"initialize": "session-1"}[body.Method])
+					answer(w, body, result)
+				} else if r.Method == http.MethodPost {
+					notFound(w, body)
+				}
+			})
+			client.needsHandshake.Store(test.handshake)
+			got, err := client.Instructions(context.Background())
+			if got != test.want || (err == nil) != (test.wantErr == "") || err != nil && !strings.Contains(err.Error(), test.wantErr) {
+				t.Errorf("Instructions() = %q, %v", got, err)
+			}
+			if requests := log.take(); !slices.Equal(requests, test.requests) {
+				t.Errorf("requests = %q, want %q", requests, test.requests)
+			}
+		})
+	}
+}
