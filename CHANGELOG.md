@@ -14,6 +14,7 @@
 - **Several MCP servers behind one gateway.** List them in a file, and set `GATEWAY_SERVERS_PATH` or `servers` in the Helm chart. Each server has its own address, for example `/mcp/github`, with its own policy, approved tools and rate limits, and a token for one gets `401` at the others. If one is down, the others go on. With a single server, nothing changes. [How to set it up](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#several-mcp-servers). (#45)
 - **Let your identity provider decide who may use which agent,** without an approval in the browser. The gateway accepts signed statements of your provider (MCP calls it Enterprise-Managed Authorization, others Cross App Access), and `GATEWAY_COMPANY_ACCESS` or `companyAccess` in the Helm chart says which group acts as which agent. When somebody leaves the company, their access ends within minutes. The audit trail names the person. It needs a client and a provider that support this, which are still few. [An example with dex](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/connect-a-client.md#without-an-approval). (#46)
 - **OAuth errors have an `error_description`,** so clients can show why something failed.
+- **Numbers for the speed of the gateway,** with a load test that you can run yourself, and that CI runs for every change. [How fast is the gateway?](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/performance.md) (#53)
 
 ## 0.4.1
 
