@@ -40,7 +40,7 @@ func restart(t *testing.T, recorder *Recorder, st store.AuditStore) *Recorder {
 func verify(t *testing.T, recorder *Recorder, logged map[string]int64) (Summary, []string) {
 	t.Helper()
 	var problems []string
-	summary, err := recorder.Verify(context.Background(), logged, func(problem string) {
+	summary, err := recorder.Verify(context.Background(), logged, nil, func(problem string) {
 		problems = append(problems, problem)
 	})
 	if err != nil {

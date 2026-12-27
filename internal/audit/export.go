@@ -19,7 +19,11 @@ var ErrAltered = errors.New("audit: the stored type, time or position differs fr
 // A non-empty tool keeps only the calls of that tool. Records that cannot be
 // decrypted or were altered go to report, and the export continues.
 func (r *Recorder) Export(ctx context.Context, w io.Writer, filter store.AuditFilter, tool string, report func(eventID string, err error)) error {
-	return r.store.ListAuditEvents(ctx, filter, func(event store.AuditEvent) error {
+	return r.store.ListAuditEvents(ctx, filter, r.exporter(ctx, w, tool, report))
+}
+
+func (r *Recorder) exporter(ctx context.Context, w io.Writer, tool string, report func(eventID string, err error)) func(store.AuditEvent) error {
+	return func(event store.AuditEvent) error {
 		plaintext, record, err := r.open(ctx, event)
 		if err != nil {
 			report(event.EventID, err)
@@ -34,7 +38,7 @@ func (r *Recorder) Export(ctx context.Context, w io.Writer, filter store.AuditFi
 			return fmt.Errorf("audit: write record: %w", err)
 		}
 		return nil
-	})
+	}
 }
 
 // storedRecord is the content of a record.

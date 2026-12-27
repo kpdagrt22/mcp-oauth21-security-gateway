@@ -193,6 +193,7 @@ Each gateway numbers its records in up to four series, called chains. The number
 - **`-log`** compares with the log of the gateway, where each audit line has a `chain` and a `position`. Only the log shows that the newest records are gone, so send it to a place that the database administrator cannot change. `-` reads from standard input: `kubectl logs --selector app.kubernetes.io/instance=gateway --tail=-1 | kubectl exec -i deployment/<name> -- /app/gateway audit -verify -log -`.
 - **Without `-log`,** the check still finds a cut-off chain if a gateway started afterwards, because the first record of a gateway contains the length of the chains of the last 30 days.
 - **Records from before version 0.3.0** have no number. The check decrypts them and says how many there are.
+- **Records in an [archive](#keep-old-records-somewhere-else)** are not missing. The check says how many there are, and `-archive` checks them too.
 
 Not covered: somebody who has the key (`GATEWAY_TRACE_KEK`), and a gateway that was manipulated before it wrote the record.
 
@@ -210,6 +211,35 @@ The gateway writes the record of a call when the MCP server has answered. If the
 - **If the gateway itself is killed** between the answer and the record, there is no trace here at all. The MCP server should have a log of its own.
 
 Why not a record before each call too? It would find the last case as well, but the database would have to store twice as much, and each call would wait for it twice.
+
+#### Keep old records somewhere else
+
+The audit table only grows. You can move old records into a file, still encrypted, and then delete them from the database:
+
+```sh
+mcp-gateway archive -before 2026-12-01T00:00:00Z > audit-until-2026-12.jsonl
+# Copy the file to a safe place, for example a bucket that locks it. Then:
+mcp-gateway archive -remove audit-until-2026-12.jsonl
+```
+
+```text
+Removed 41208 of 41208 records from the database.
+```
+
+- **Nothing gets lost on the way.** The first command changes nothing. The second one refuses a file that is not complete, and only deletes records that are in the file with the same content. If it stops halfway, run it again.
+- **The check still works.** Before it deletes anything, the second command writes an encrypted record of the type `audit.archived`, which says what is in the archive. So `audit -verify` can tell these records from ones that somebody deleted. Nobody without the key can write such a record.
+- **Read and check an archive:** `mcp-gateway audit -archive <file>` prints it, with the same filters as above. That only needs `GATEWAY_TRACE_KEK` and not the database, so an auditor can do it. `mcp-gateway audit -verify -archive <file>` checks the database and the archive together. For several files: `cat audit-*.jsonl | mcp-gateway audit -verify -archive -`.
+- **Keep the key** as long as the archive. Without it, nobody can read the file.
+- **Keep the file as long as your rules say.** The gateway does not know when you delete it. The check then goes on saying that these records are in an archive.
+- **It needs the user that owns the table,** because it switches the trigger off for a moment. The gateway uses that user already. Gateways wait for each part of 500 records, normally much less than a second.
+- **In Kubernetes,** the file goes through standard input and output:
+
+  ```sh
+  kubectl exec deployment/<name> -- /app/gateway archive -before 2160h > audit.jsonl
+  kubectl exec -i deployment/<name> -- /app/gateway archive -remove - < audit.jsonl
+  ```
+
+For AWS, there is a [Terraform module for a bucket](https://github.com/kpdagrt22/aws-zero-trust-landing-zone-tf/tree/main/modules/audit-archive) that locks each file, also against administrators.
 
 #### Protect the key
 

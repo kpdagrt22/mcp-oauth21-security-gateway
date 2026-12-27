@@ -19,19 +19,23 @@ type Summary struct {
 	Records     int
 	Chains      int
 	Unprotected int // records from before version 0.3.0, without a position
+	Archived    int // records that are only in an archive, and not in the given one
 }
 
 // Verify checks that every record is there and unchanged. It passes each problem
 // to report. The database alone cannot show that the newest records are gone,
-// so logged can have the last position of each chain from ReadLog.
-func (r *Recorder) Verify(ctx context.Context, logged map[string]int64, report func(problem string)) (Summary, error) {
+// so logged can have the last position of each chain from ReadLog. With an
+// archive, it also checks the records in there. Without, it only counts them.
+func (r *Recorder) Verify(ctx context.Context, logged map[string]int64, archive io.Reader, report func(problem string)) (Summary, error) {
 	var summary Summary
-	ends := map[string]int64{}
-	expected := maps.Clone(logged)
-	if expected == nil {
-		expected = map[string]int64{}
-	}
-	err := r.store.ListAuditChains(ctx, func(event store.AuditEvent) error {
+	found := map[string]spans{}
+	var archived archivedTrace
+	archived.add(archivedTrace{OtherChains: logged})
+	check := func(event store.AuditEvent) error {
+		// Between the archive and the deletion, a record is in both places.
+		if event.Chain != "" && found[event.Chain].has(event.Position) {
+			return nil
+		}
 		summary.Records++
 		_, record, err := r.open(ctx, event)
 		if err != nil {
@@ -43,22 +47,38 @@ func (r *Recorder) Verify(ctx context.Context, logged map[string]int64, report f
 			}
 			return nil
 		}
-		if last := ends[event.Chain]; event.Position != last+1 {
-			report(missing(event.Chain, last+1, event.Position-1))
-		}
-		ends[event.Chain] = event.Position
-		for chain, position := range record.OtherChains {
-			expected[chain] = max(expected[chain], position)
+		found[event.Chain] = found[event.Chain].add(event.Position, event.Position)
+		archived.addEnds(record.OtherChains)
+		if err == nil && record.EventType == archivedEvent {
+			return archived.addRecord(record)
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	// First the database, or the copies would hide a record that somebody changed there.
+	if err := r.store.ListAuditChains(ctx, check); err != nil {
 		return summary, err
 	}
-	summary.Chains = len(ends)
-	for _, chain := range slices.Sorted(maps.Keys(expected)) {
-		if ends[chain] < expected[chain] {
-			report(missing(chain, ends[chain]+1, expected[chain]))
+	if archive != nil {
+		if _, err := readArchives(ctx, archive, check); err != nil {
+			return summary, err
+		}
+	}
+	summary.Chains = len(found)
+
+	ends := archived.OtherChains
+	for chain, positions := range found {
+		ends[chain] = max(ends[chain], positions.last())
+	}
+	for chain, positions := range archived.Chains {
+		ends[chain] = max(ends[chain], positions.last())
+	}
+	for _, chain := range slices.Sorted(maps.Keys(ends)) {
+		for _, gap := range found[chain].gaps(1, ends[chain]) {
+			lost := archived.Chains[chain].gaps(gap[0], gap[1])
+			summary.Archived += int(gap[1] - gap[0] + 1 - lost.count())
+			for _, span := range lost {
+				report(missing(chain, span[0], span[1]))
+			}
 		}
 	}
 	return summary, nil

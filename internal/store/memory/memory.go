@@ -3,6 +3,7 @@
 package memory
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -293,10 +294,7 @@ func (s *Store) ListAuditEvents(ctx context.Context, filter store.AuditFilter, v
 	s.mu.RLock()
 	var events []store.AuditEvent
 	for _, event := range s.auditEvents {
-		if (filter.Since.IsZero() || !event.OccurredAt.Before(filter.Since)) &&
-			(filter.Until.IsZero() || event.OccurredAt.Before(filter.Until)) &&
-			(filter.AgentID == "" || event.AgentID == filter.AgentID) &&
-			(filter.EventType == "" || event.EventType == filter.EventType) {
+		if filter.Matches(event) {
 			events = append(events, cloneAuditEvent(event))
 		}
 	}
@@ -354,6 +352,42 @@ func (s *Store) AuditChainEnds(ctx context.Context, since time.Time) (map[string
 		}
 	}
 	return ends, nil
+}
+
+// ListOldAuditEvents calls visit for each audit event from before the given time.
+func (s *Store) ListOldAuditEvents(ctx context.Context, before time.Time, visit func(store.AuditEvent) error) error {
+	s.mu.RLock()
+	kept := map[string]int64{}
+	for _, event := range s.auditEvents {
+		if first, ok := kept[event.Chain]; !event.OccurredAt.Before(before) && (!ok || event.Position < first) {
+			kept[event.Chain] = event.Position
+		}
+	}
+	s.mu.RUnlock()
+	return s.ListAuditEvents(ctx, store.AuditFilter{Until: before}, func(event store.AuditEvent) error {
+		if first, ok := kept[event.Chain]; ok && event.Chain != "" && event.Position > first {
+			return nil
+		}
+		return visit(event)
+	})
+}
+
+// RemoveAuditEvents deletes the events whose content is the same as in the copies.
+func (s *Store) RemoveAuditEvents(ctx context.Context, copies []store.AuditCopy) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed := 0
+	for _, archived := range copies {
+		if event, ok := s.auditEvents[archived.EventID]; ok && bytes.Equal(event.Digest(), archived.Digest) {
+			delete(s.auditEvents, archived.EventID)
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // Ping verifies the store is reachable.

@@ -145,6 +145,7 @@ Here, a text that the agent reads turns it against its user. This is prompt inje
 | Without a record, nobody is approved, and no result goes to the agent | [`TestAuthorizeRecordsApproverAndFailsWithoutAudit`](../internal/oauth/consent_test.go), [`TestMCPUpstreamFailuresAndAuditFailures`](../internal/server/mcp_test.go) |
 | Records are encrypted, and the database refuses to change or delete them | [`TestRecorderEncryptsAndDecryptsRoundTrip`](../internal/audit/audit_test.go), [`TestPostgresMigrationsStoreAndAppendOnlyAudit`](../internal/store/postgres/postgres_integration_test.go) |
 | If the administrator of the database does it anyway, one command finds it | [`TestVerifyFindsManipulatedRecords`](../internal/store/postgres/audit_chain_test.go), [`TestVerifyFindsTheCutOffEnd`](../internal/audit/verify_test.go) |
+| Old records can move to an archive, and nobody can use that to hide a deletion | [`TestArchive`](../internal/store/postgres/archive_test.go), [`TestArchiveHidesNoDeletion`](../internal/audit/archive_test.go) |
 | Each decision is also a line of JSON for your SIEM, without arguments | [`TestRecordLogsTheDecisionWithoutArguments`](../internal/audit/export_test.go) |
 | Traces with OpenTelemetry and metrics for Prometheus | [`TestMCPTraceparentPropagationSpansAndMetrics`](../internal/server/observability_test.go) |
 

@@ -450,6 +450,53 @@ func (s *Store) AuditChainEnds(ctx context.Context, since time.Time) (map[string
 	return ends, mapStoreError(rows.Err())
 }
 
+// ListOldAuditEvents calls visit for each audit record from before the given time.
+func (s *Store) ListOldAuditEvents(ctx context.Context, before time.Time, visit func(store.AuditEvent) error) error {
+	return s.visitAuditEvents(ctx, visit, `
+		WITH kept AS (
+			SELECT chain_id AS kept_chain, min(chain_position) AS first_kept
+			FROM audit_events WHERE occurred_at >= $1 AND chain_id IS NOT NULL GROUP BY chain_id
+		)
+		SELECT `+auditColumns+`
+		FROM audit_events LEFT JOIN kept ON kept_chain = chain_id
+		WHERE occurred_at < $1 AND (first_kept IS NULL OR chain_position < first_kept)
+		ORDER BY occurred_at, event_id`, before)
+}
+
+// RemoveAuditEvents deletes the audit records whose content is the same as in the
+// copies. It switches the trigger off that prevents this, which only the owner of
+// the table can do. Nobody else sees that: until the transaction ends, they can
+// read the table, but not write to it.
+func (s *Store) RemoveAuditEvents(ctx context.Context, copies []store.AuditCopy) (int, error) {
+	eventIDs, digests := make([]string, len(copies)), make([][]byte, len(copies))
+	for i, archived := range copies {
+		eventIDs[i], digests[i] = archived.EventID, archived.Digest
+	}
+	var removed int64
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Gateways wait up to 5 seconds until they give up on a record.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '3s'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `ALTER TABLE audit_events DISABLE TRIGGER audit_events_no_update_delete`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			DELETE FROM audit_events USING unnest($1::text[], $2::bytea[]) AS archived (id, digest)
+			WHERE event_id = id AND sha256(wrapped_dek || nonce || ciphertext) = digest`, eventIDs, digests)
+		if err != nil {
+			return err
+		}
+		removed = tag.RowsAffected()
+		_, err = tx.Exec(ctx, `ALTER TABLE audit_events ENABLE TRIGGER audit_events_no_update_delete`)
+		return err
+	})
+	if err != nil {
+		return 0, mapStoreError(err)
+	}
+	return int(removed), nil
+}
+
 // MigrateUp applies all pending embedded migrations.
 func MigrateUp(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {

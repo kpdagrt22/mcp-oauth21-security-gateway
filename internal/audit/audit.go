@@ -67,6 +67,13 @@ func WithLogger(logger *slog.Logger) RecorderOption {
 	}
 }
 
+// WithClock replaces the clock, for tests with old records.
+func WithClock(now func() time.Time) RecorderOption {
+	return func(r *Recorder) {
+		r.now = now
+	}
+}
+
 // NewRecorder creates an audit recorder backed by an encrypted envelope and an
 // append-only audit store.
 func NewRecorder(auditStore store.AuditStore, encryptor *envelope.Encryptor, opts ...RecorderOption) (*Recorder, error) {

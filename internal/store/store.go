@@ -5,9 +5,11 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -57,6 +59,13 @@ type AuditStore interface {
 	// AuditChainEnds returns the last position in each chain that has a record
 	// since the given time.
 	AuditChainEnds(ctx context.Context, since time.Time) (map[string]int64, error)
+	// ListOldAuditEvents calls visit for each record from before the given time,
+	// oldest first. If a clock went back, a newer record can be in front of an older
+	// one in the same chain. Then both stay.
+	ListOldAuditEvents(ctx context.Context, before time.Time, visit func(AuditEvent) error) error
+	// RemoveAuditEvents deletes the records whose content is the same as in the
+	// copies, and returns how many.
+	RemoveAuditEvents(ctx context.Context, copies []AuditCopy) (int, error)
 }
 
 // Store is the complete persistence contract used by the gateway.
@@ -157,6 +166,26 @@ type AuditFilter struct {
 	Until     time.Time // exclusive
 	AgentID   string
 	EventType string
+}
+
+// Matches reports whether the filter selects the record.
+func (f AuditFilter) Matches(event AuditEvent) bool {
+	return (f.Since.IsZero() || !event.OccurredAt.Before(f.Since)) &&
+		(f.Until.IsZero() || event.OccurredAt.Before(f.Until)) &&
+		(f.AgentID == "" || event.AgentID == f.AgentID) &&
+		(f.EventType == "" || event.EventType == f.EventType)
+}
+
+// AuditCopy identifies a record in an archive, and its content.
+type AuditCopy struct {
+	EventID string
+	Digest  []byte
+}
+
+// Digest is a checksum of the encrypted content.
+func (e AuditEvent) Digest() []byte {
+	digest := sha256.Sum256(slices.Concat(e.WrappedDEK, e.Nonce, e.Ciphertext))
+	return digest[:]
 }
 
 // NewID returns a cryptographically random 128-bit identifier encoded as hex.

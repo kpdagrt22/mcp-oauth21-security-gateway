@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/config"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/postgres"
 )
 
@@ -48,6 +48,7 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	tool := flags.String("tool", "", "only calls of this `tool`")
 	verify := flags.Bool("verify", false, "check that no record is missing or changed")
 	logPath := flags.String("log", "", "with -verify: also check that the records in this gateway log `file` exist, - for standard input")
+	archivePath := flags.String("archive", "", "read the records in this `file` of \"mcp-gateway archive\" instead of the database, - for standard input; with -verify: check both")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -63,6 +64,9 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 	if *logPath != "" && !*verify {
 		return errors.New("-log needs -verify")
 	}
+	if *logPath == "-" && *archivePath == "-" {
+		return errors.New("only one of -log and -archive can be standard input")
+	}
 	var logged map[string]int64
 	if *logPath != "" {
 		// First the log and then the database, which has at least the same records.
@@ -74,21 +78,44 @@ func auditCommand(args []string, stdout, stderr io.Writer) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	persistence, recorder, err := openAuditTrail(ctx, nil)
+	var archive io.Reader
+	if *archivePath != "" {
+		file, err := openInput(*archivePath)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		archive = file
+	}
+	var recorder *audit.Recorder
+	var err error
+	if archive != nil && !*verify {
+		// An auditor with the file and the key needs no access to the database.
+		recorder, err = openArchive()
+	} else {
+		var persistence *postgres.Store
+		if persistence, recorder, err = openAuditTrail(ctx, nil); err == nil {
+			defer persistence.Close()
+		}
+	}
 	if err != nil {
 		return err
 	}
-	defer persistence.Close()
 
 	if *verify {
-		return verifyAudit(ctx, recorder, logged, stdout, stderr)
+		return verifyAudit(ctx, recorder, logged, archive, stdout, stderr)
 	}
 	out := bufio.NewWriter(stdout)
 	problems := 0
-	err = recorder.Export(ctx, out, filter, *tool, func(eventID string, err error) {
+	report := func(eventID string, err error) {
 		problems++
 		_, _ = fmt.Fprintf(stderr, "record %s: %v\n", eventID, err)
-	})
+	}
+	if archive != nil {
+		err = recorder.ExportArchive(ctx, archive, out, filter, *tool, report)
+	} else {
+		err = recorder.Export(ctx, out, filter, *tool, report)
+	}
 	if err := errors.Join(err, out.Flush()); err != nil {
 		return err
 	}
@@ -108,11 +135,7 @@ func openAuditTrail(ctx context.Context, logger *slog.Logger) (*postgres.Store, 
 	if cfg.DatabaseURL == "" || cfg.TraceKEK == "" {
 		return nil, nil, errors.New("GATEWAY_DATABASE_URL and GATEWAY_TRACE_KEK are required")
 	}
-	kek, err := decodeBase64Key(cfg.TraceKEK)
-	if err != nil {
-		return nil, nil, fmt.Errorf("decode GATEWAY_TRACE_KEK: %w", err)
-	}
-	encryptor, err := newTraceEncryptor(cfg.TraceKeyID, kek)
+	encryptor, err := openTraceEncryptor(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -128,12 +151,36 @@ func openAuditTrail(ctx context.Context, logger *slog.Logger) (*postgres.Store, 
 	return persistence, recorder, nil
 }
 
+// openArchive returns an audit trail that can only read archives.
+func openArchive() (*audit.Recorder, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load configuration: %w", err)
+	}
+	if cfg.TraceKEK == "" {
+		return nil, errors.New("GATEWAY_TRACE_KEK is required")
+	}
+	encryptor, err := openTraceEncryptor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return audit.NewRecorder(memory.New(), encryptor)
+}
+
+func openTraceEncryptor(cfg config.Config) (*envelope.Encryptor, error) {
+	kek, err := decodeBase64Key(cfg.TraceKEK)
+	if err != nil {
+		return nil, fmt.Errorf("decode GATEWAY_TRACE_KEK: %w", err)
+	}
+	return newTraceEncryptor(cfg.TraceKeyID, kek)
+}
+
 // maxShownProblems keeps the output readable, for example with the wrong key.
 const maxShownProblems = 20
 
-func verifyAudit(ctx context.Context, recorder *audit.Recorder, logged map[string]int64, stdout, stderr io.Writer) error {
+func verifyAudit(ctx context.Context, recorder *audit.Recorder, logged map[string]int64, archive io.Reader, stdout, stderr io.Writer) error {
 	problems := 0
-	summary, err := recorder.Verify(ctx, logged, func(problem string) {
+	summary, err := recorder.Verify(ctx, logged, archive, func(problem string) {
 		if problems++; problems <= maxShownProblems {
 			_, _ = fmt.Fprintln(stderr, problem)
 		}
@@ -144,6 +191,9 @@ func verifyAudit(ctx context.Context, recorder *audit.Recorder, logged map[strin
 	_, _ = fmt.Fprintf(stdout, "Checked %d records in %d chains.\n", summary.Records, summary.Chains)
 	if summary.Unprotected > 0 {
 		_, _ = fmt.Fprintf(stdout, "Not protected: %d records from before version 0.3.0. If one of them is missing, this check cannot see it.\n", summary.Unprotected)
+	}
+	if summary.Archived > 0 {
+		_, _ = fmt.Fprintf(stdout, "Not checked: %d records that were moved to an archive. Use -archive for them.\n", summary.Archived)
 	}
 	if logged == nil {
 		_, _ = fmt.Fprintln(stdout, "Without -log, this check cannot see if the newest records are missing.")
@@ -156,15 +206,11 @@ func verifyAudit(ctx context.Context, recorder *audit.Recorder, logged map[strin
 }
 
 func readAuditLog(path string) (map[string]int64, error) {
-	log := io.Reader(os.Stdin)
-	if path != "-" {
-		file, err := os.Open(path) //nolint:gosec // The operator chooses the path.
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = file.Close() }()
-		log = file
+	log, err := openInput(path)
+	if err != nil {
+		return nil, err
 	}
+	defer func() { _ = log.Close() }()
 	logged, err := audit.ReadLog(log)
 	if err != nil {
 		return nil, err

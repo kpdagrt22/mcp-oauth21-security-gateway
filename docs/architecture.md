@@ -96,6 +96,7 @@ For a view by risk, with the gaps, see [The gateway and the OWASP MCP Top 10](ow
 | Plaintext audit data in DB/backups | Per-record random DEK + 12-byte AES-256-GCM nonce; canonical AAD bound to `event_id` + `agent_id`; no plaintext trace column | `internal/crypto/envelope/`, `internal/audit/audit.go` |
 | Audit tampering/deletion | PostgreSQL `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers raise `audit_events is append-only` | `migrations/0001_initial_schema.up.sql`, `internal/store/postgres/postgres_integration_test.go` |
 | Database administrator removes or changes audit records | Each record has a number in its encrypted content; `audit -verify` finds gaps, changes and, with the log, a cut-off end | `internal/audit/chain.go`, `internal/store/postgres/audit_chain_test.go` |
+| Old records leave the database unnoticed, or get lost on the way to an archive | Only records in a complete file with the same content are deleted; an encrypted record says which | `internal/audit/archive.go`, `internal/store/postgres/archive_test.go` |
 | Agent hangs up to avoid an audit record | Records are written even if the request is canceled | `internal/audit/audit.go`, `internal/server/mcp_test.go` |
 | Upstream TLS downgrade / SSRF redirect | Upstream `http.Transport` enforces `TLSClientConfig.MinVersion = tls.VersionTLS12`; redirects disabled; upstream URL is validated operator configuration; client Authorization header not forwarded | `internal/server/mcp.go`, `deploy/terraform/network.tf` |
 | Secret sprawl / static credentials | Public clients with PKCE; Secrets Manager for signing seed/KEK/DB URL in deployment; no AWS credentials in code; Gitleaks gate | `deploy/terraform/secrets.tf`, `.github/workflows/ci.yml` |
@@ -180,4 +181,5 @@ sequenceDiagram
 - [ADR-006: Company Login for Approvers](adr/ADR-006-company-login.md)
 - [ADR-007: Approved Tool Definitions](adr/ADR-007-approved-tool-definitions.md)
 - [ADR-008: Numbered Audit Records](adr/ADR-008-numbered-audit-records.md)
+- [ADR-009: Archive of Old Audit Records](adr/ADR-009-archive-of-old-audit-records.md)
 - [ADR template](adr/000-template.md)

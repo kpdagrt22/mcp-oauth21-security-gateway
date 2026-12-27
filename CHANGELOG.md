@@ -4,6 +4,7 @@
 
 - **Alerts see the first event.** The metrics for OAuth events, rejections, MCP decisions and audit records now exist from the start, with the value 0. Until now, each one appeared with its first event, and the usual alert for a stolen token missed exactly that one. (#75)
 - **A call is in the log if its audit record gets lost.** If the database fails while the MCP server works on a call, the agent gets an error, but the work may be done. The log now has a line about it, with the tool, the agent and `"stored":false`, and `audit -verify -log` reports the record as missing. [What to do then](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#if-the-database-fails). (#71)
+- **Move old audit records out of the database.** `mcp-gateway archive` writes them into a file, still encrypted, and then deletes exactly these from the database. `mcp-gateway audit -archive` reads and checks the file, also without the database. [How it works](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#keep-old-records-somewhere-else). (#48)
 
 ## 0.4.1
 

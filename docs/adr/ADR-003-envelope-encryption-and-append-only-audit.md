@@ -112,7 +112,7 @@ There is **no plaintext trace or payload column**. Immutability is enforced by P
 
 1. **AWS KMS `KeyWrapper` (Project 3):** implement `KeyWrapper` using `kms.Decrypt`/`kms.GenerateDataKey` (or `Encrypt`/`Decrypt` for DEKs), mapping `event_id` and `agent_id` to KMS `EncryptionContext`, and return the KMS key ARN/alias as `KeyID()`. No audit table schema change is required; `wrapped_dek` stores the KMS ciphertext blob.
 2. **Key rotation / multi-key ring:** make the wrapper hold a current key plus previous key IDs; `UnwrapDEK` selects by `record.key_id`, while new records always use the current key. Keep retired KEKs available for the retention period.
-3. **Immutable external archive:** stream `audit_events` rows (still encrypted) to an S3 bucket with Object Lock or to a separate append-only logging account for defense against privileged DB operators; use the same envelope format or re-wrap with KMS.
+3. **Immutable external archive** (done differently in [ADR-009](ADR-009-archive-of-old-audit-records.md)): stream `audit_events` rows (still encrypted) to an S3 bucket with Object Lock or to a separate append-only logging account for defense against privileged DB operators; use the same envelope format or re-wrap with KMS.
 4. **Retention and maintenance:** add scheduled jobs for expired auth-code/refresh-token cleanup; keep audit retention explicit and documented for compliance needs.
 5. **Reader tooling:** provide an authorized decrypt/verify CLI or read-only service using `KeyWrapper.UnwrapDEK` and AAD checks, with access audited separately.
 

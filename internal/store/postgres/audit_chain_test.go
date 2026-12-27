@@ -101,7 +101,7 @@ func TestVerifyFindsManipulatedRecords(t *testing.T) {
 	verify := func(logged map[string]int64) (audit.Summary, string) {
 		t.Helper()
 		var problems []string
-		summary, err := gateway().Verify(ctx, logged, func(problem string) { problems = append(problems, problem) })
+		summary, err := gateway().Verify(ctx, logged, nil, func(problem string) { problems = append(problems, problem) })
 		if err != nil {
 			t.Fatal(err)
 		}
