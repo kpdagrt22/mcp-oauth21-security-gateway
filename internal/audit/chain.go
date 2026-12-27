@@ -34,7 +34,8 @@ type chains struct {
 	started bool // the first record is stored
 }
 
-// appendToChain calls write with the next position in a chain.
+// appendToChain calls write with the next position in a chain, and returns what
+// write returns.
 func (r *Recorder) appendToChain(ctx context.Context, write func(chain string, position int64, otherChains map[string]int64) (store.AuditEvent, error)) (store.AuditEvent, error) {
 	select {
 	case r.slots <- struct{}{}:
@@ -60,7 +61,7 @@ func (r *Recorder) appendToChain(ctx context.Context, write func(chain string, p
 	if err != nil {
 		// The database may have stored the record all the same. The position is not
 		// free then, so this chain ends here and the next record starts a new one.
-		return store.AuditEvent{}, err
+		return event, err
 	}
 	current.last++
 	r.mu.Lock()

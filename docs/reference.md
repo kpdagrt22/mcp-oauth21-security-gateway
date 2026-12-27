@@ -196,6 +196,21 @@ Each gateway numbers its records in up to four series, called chains. The number
 
 Not covered: somebody who has the key (`GATEWAY_TRACE_KEK`), and a gateway that was manipulated before it wrote the record.
 
+#### If the database fails
+
+The gateway writes the record of a call when the MCP server has answered. If the database fails in this moment, the agent gets the error `audit_failed` and no result. **But the MCP server may have done the work,** for example paid a refund. The log then has the only trace of it:
+
+```json
+{"level":"ERROR","msg":"audit","event_type":"mcp.tool.completed","agent_id":"support-triage","chain":"5f0c…","position":118,"stored":false,"tool":"billing.refund","outcome":"allowed","session_id":"…"}
+```
+
+- **To find such calls,** search the log for `"stored":false`. The metric `gateway_audit_operations_total{outcome="error"}` counts them, so you can have an alert.
+- **`audit -verify -log`** reports them as missing. The line with the same `chain` and `position` tells you that the database failed, and nobody deleted anything. If it reports nothing, the database has the record after all, and only its answer was lost.
+- **Arguments and results are lost.** They are not in the log on purpose, because many people can read logs. Ask the MCP server for them.
+- **If the gateway itself is killed** between the answer and the record, there is no trace here at all. The MCP server should have a log of its own.
+
+Why not a record before each call too? It would find the last case as well, but the database would have to store twice as much, and each call would wait for it twice.
+
 #### Protect the key
 
 Whoever has the key can read every record, so treat the output like the data itself. Arguments are redacted as the policy says.
@@ -326,7 +341,7 @@ Use a long random password: there is no MFA. Sign-in attempts are limited to 10 
 - Inbound `traceparent`/`tracestate` are extracted using the W3C TraceContext propagator; outgoing upstream MCP calls inject a `traceparent` for the upstream client span.
 - Spans: `HTTP <METHOD> <route>` (server), `auth.verify`, `mcp.dispatch`, `policy.authorize`, `mcp.tools.check`, `mcp.upstream.request` (client), `audit.record`, `audit.encrypt`, `audit.persist`, `oauth.authorize`, `oauth.token`, `oauth.revoke`.
 - `log/slog` is wrapped with `observability.NewContextHandler`, adding `trace_id` and `span_id` fields whenever logs are emitted with a span-bearing context. Request-path logs and the per-request access log use context logging; they contain only bounded fields (`method`, `route`, `status`, `duration_ms`, `trace_id`, `span_id`) and never headers, query strings, bodies, tokens, or PII.
-- **Audit log lines:** for every stored audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `session_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail).
+- **Audit log lines:** for every audit record, the log has one line with `"msg":"audit"`, so a SIEM or log collector can follow the decisions. It contains `event_id`, `event_type`, `agent_id`, `chain` and `position` (see [Check that nothing is missing](#check-that-nothing-is-missing)) and, where they apply, `tool`, `outcome`, `reason`, `rule_id`, `client_id`, `session_id`, `approver` and `approver_subject`. It never contains arguments or results; look those up with [`mcp-gateway audit`](#read-the-audit-trail). A line with `"stored":false` and the level `ERROR` is about a record that [the database did not store](#if-the-database-fails).
 - Span attributes are bounded and safe: HTTP method/route/status, `auth.outcome`, `policy.decision`/`policy.reason`, `mcp.method` (allowlist label or `other`), upstream host/outcome/status, and audit event type/outcome. No raw agent IDs, token values, scopes, arguments, or queries.
 
 ### Prometheus metrics

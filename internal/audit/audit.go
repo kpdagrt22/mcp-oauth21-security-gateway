@@ -58,9 +58,9 @@ func WithTelemetry(telemetry *observability.Telemetry) RecorderOption {
 	}
 }
 
-// WithLogger also writes one log line for each stored record, so that a log
-// collector or SIEM can follow the decisions. The line has no arguments and no
-// results.
+// WithLogger also writes one log line for each record, so that a log collector or
+// SIEM can follow the decisions. The line has no arguments and no results. If the
+// record could not be stored, the line says so and is the only trace of the event.
 func WithLogger(logger *slog.Logger) RecorderOption {
 	return func(r *Recorder) {
 		r.logger = logger
@@ -116,14 +116,17 @@ func (r *Recorder) Record(ctx context.Context, eventType, agentID string, traceV
 		})
 	})
 	if err != nil {
+		event.EventType, event.AgentID = eventType, agentID
+		r.logRecord(ctx, event, traceValue, false)
 		return recordAuditError(span, err)
 	}
 	span.SetAttributes(attribute.String("audit.outcome", "success"))
-	r.logRecord(ctx, event, traceValue)
+	r.logRecord(ctx, event, traceValue, true)
 	return nil
 }
 
-// write completes, encrypts and stores a record.
+// write completes, encrypts and stores a record. If the store fails, it returns the
+// event as well, because the log needs its position.
 func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.AuditEvent, error) {
 	eventID, err := r.newID()
 	if err != nil {
@@ -164,7 +167,7 @@ func (r *Recorder) write(ctx context.Context, record plaintextRecord) (store.Aud
 		persistSpan.SetStatus(codes.Error, "persist error")
 		persistSpan.End()
 		r.telemetry.AuditOperation("persist", "error")
-		return store.AuditEvent{}, fmt.Errorf("audit: append event: %w", err)
+		return event, fmt.Errorf("audit: append event: %w", err)
 	}
 	persistSpan.End()
 	r.telemetry.AuditOperation("persist", "success")
@@ -177,10 +180,11 @@ var loggedFields = []string{"tool", "outcome", "reason", "rule_id", "client_id",
 
 const maxLoggedValue = 256
 
-func (r *Recorder) logRecord(ctx context.Context, event store.AuditEvent, traceValue any) {
+func (r *Recorder) logRecord(ctx context.Context, event store.AuditEvent, traceValue any, stored bool) {
 	if r.logger == nil {
 		return
 	}
+	level := slog.LevelInfo
 	attrs := []slog.Attr{
 		slog.String("event_id", event.EventID),
 		slog.String("event_type", event.EventType),
@@ -188,13 +192,17 @@ func (r *Recorder) logRecord(ctx context.Context, event store.AuditEvent, traceV
 		slog.String("chain", event.Chain),
 		slog.Int64("position", event.Position),
 	}
+	if !stored {
+		level = slog.LevelError
+		attrs = append(attrs, slog.Bool("stored", false))
+	}
 	fields, _ := traceValue.(map[string]any)
 	for _, name := range loggedFields {
 		if value, ok := fields[name].(string); ok && value != "" {
 			attrs = append(attrs, slog.String(name, value[:min(len(value), maxLoggedValue)]))
 		}
 	}
-	r.logger.LogAttrs(ctx, slog.LevelInfo, "audit", attrs...)
+	r.logger.LogAttrs(ctx, level, "audit", attrs...)
 }
 
 func recordAuditError(span trace.Span, err error) error {

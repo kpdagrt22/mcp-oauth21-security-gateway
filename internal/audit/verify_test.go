@@ -3,6 +3,7 @@ package audit
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -156,6 +157,61 @@ func TestLostAnswerFromTheDatabase(t *testing.T) {
 	summary, problems := verify(t, recorder, chainEnds(t, st))
 	if summary != (Summary{Records: 7, Chains: 3}) || problems != nil {
 		t.Errorf("Verify() = %+v, %q", summary, problems)
+	}
+}
+
+// The log is the only place that has a record which the database refused. So the
+// check with the log must find it, and one with an answer that got lost must not
+// look like a problem.
+func TestRecordThatWasNotStored(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		stored  bool
+		missing int
+	}{
+		"the database is down":         {stored: false, missing: 1},
+		"only its answer did not come": {stored: true, missing: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recorder, st := newTestRecorder(t)
+			var log bytes.Buffer
+			WithLogger(slog.New(slog.NewJSONHandler(&log, nil)))(recorder)
+			record(t, recorder, 2)
+			recorder.store = &flakyStore{Store: st, fail: true, stored: test.stored}
+			log.Reset()
+			err := recorder.Record(context.Background(), "mcp.tool.completed", "support-triage", map[string]any{
+				"tool": "billing.refund", "outcome": "allowed", "session_id": "session-1",
+				"request": map[string]any{"arguments": "a customer secret"}, "response": "another secret",
+			})
+			if err == nil {
+				t.Fatal("Record() error = nil")
+			}
+
+			var line map[string]any
+			if err := json.Unmarshal(log.Bytes(), &line); err != nil {
+				t.Fatalf("want one log line, got %q: %v", log.String(), err)
+			}
+			for field, want := range map[string]any{
+				"level": "ERROR", "msg": "audit", "stored": false, "event_type": "mcp.tool.completed", "agent_id": "support-triage",
+				"tool": "billing.refund", "outcome": "allowed", "session_id": "session-1", "position": 3.0,
+			} {
+				if line[field] != want {
+					t.Errorf("%s = %v, want %v", field, line[field], want)
+				}
+			}
+			if strings.Contains(log.String(), "secret") {
+				t.Errorf("the log line contains an argument or a result: %s", log.String())
+			}
+
+			logged, err := ReadLog(&log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, problems := verify(t, recorder, logged); len(problems) != test.missing {
+				t.Errorf("Verify() problems = %q, want %d", problems, test.missing)
+			}
+		})
 	}
 }
 

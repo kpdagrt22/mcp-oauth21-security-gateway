@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -956,6 +957,39 @@ func TestMCPUpstreamFailuresAndAuditFailures(t *testing.T) {
 			t.Errorf("problem payload = %+v", payload)
 		}
 	})
+}
+
+// The database fails while the MCP server works on the call. The agent gets an error,
+// but the refund is done, so the log must have the call.
+func TestMCPCallIsInTheLogIfItsRecordIsLost(t *testing.T) {
+	t.Parallel()
+	var env *mcpTestEnv
+	env = newMCPTestEnv(t, nil, 4096, func(w http.ResponseWriter, body []byte) {
+		env.store.setFailAppend(true)
+		defaultUpstreamResponse(w, body)
+	})
+	var log bytes.Buffer
+	audit.WithLogger(slog.New(slog.NewJSONHandler(&log, nil)))(env.audit)
+
+	rec := env.post(t, env.token(t, nil), toolCallBody(t, 1, "tickets.read", map[string]any{"tenant": "acme-dev"}))
+	if payload := decodeProblemBody(t, rec); rec.Code != http.StatusInternalServerError || payload["error"] != "audit_failed" {
+		t.Fatalf("status = %d, problem = %v, want 500 audit_failed", rec.Code, payload)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(log.Bytes(), &line); err != nil {
+		t.Fatalf("want one log line, got %q: %v", log.String(), err)
+	}
+	for field, want := range map[string]any{
+		"msg": "audit", "stored": false, "event_type": "mcp.tool.completed", "tool": "tickets.read", "outcome": "allowed",
+		"agent_id": "support-triage", "client_id": "support-triage-client", "session_id": "family-1",
+	} {
+		if line[field] != want {
+			t.Errorf("%s = %v, want %v", field, line[field], want)
+		}
+	}
+	if strings.Contains(log.String(), "acme-dev") {
+		t.Errorf("the log line contains an argument: %s", log.String())
+	}
 }
 
 // The MCP server may have done the work already, so the call must be on record.
