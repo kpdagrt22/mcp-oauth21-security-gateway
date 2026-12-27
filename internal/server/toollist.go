@@ -31,8 +31,10 @@ func filterToolList(body []byte, filter func(tools []json.RawMessage) ([]json.Ra
 				return fmt.Errorf("encode tools: %w", err)
 			}
 		}
-		if _, ok := result["cacheScope"]; ok {
-			result["cacheScope"] = json.RawMessage(`"private"`)
+		for key := range result {
+			if strings.EqualFold(key, "cacheScope") {
+				result[key] = json.RawMessage(`"private"`)
+			}
 		}
 		return nil
 	})

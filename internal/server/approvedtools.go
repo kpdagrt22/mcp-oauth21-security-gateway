@@ -219,35 +219,27 @@ func (s *proxy) visibleTools(ctx context.Context, principal policy.Principal, of
 	}
 	visible := make([]json.RawMessage, 0, len(offered))
 	for _, tool := range offered {
-		var named struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(tool, &named); err != nil {
+		var members map[string]json.RawMessage // and not a struct, which would also find "Name"
+		if err := json.Unmarshal(tool, &members); err != nil {
 			return nil, fmt.Errorf("decode tool: %w", err)
 		}
-		if !s.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), named.Name) {
+		var name string
+		_ = json.Unmarshal(members["name"], &name) // no agent may call a tool without a name
+		if !s.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), name) {
 			continue
 		}
-		if named, _ := s.Policy.Tool(named.Name); len(named.HideInResult) > 0 {
+		if known, _ := s.Policy.Tool(name); len(known.HideInResult) > 0 {
+			// Clients compare each result with the schema, and would refuse one in which a
+			// required field is missing.
+			delete(members, "outputSchema")
 			var err error
-			if tool, err = withoutOutputSchema(tool); err != nil {
-				return nil, err
+			if tool, err = json.Marshal(members); err != nil {
+				return nil, fmt.Errorf("encode tool: %w", err)
 			}
 		}
 		visible = append(visible, tool)
 	}
 	return visible, nil
-}
-
-// withoutOutputSchema is for a tool with hidden fields. Clients compare each result with
-// the schema, and would refuse one in which a required field is missing.
-func withoutOutputSchema(tool json.RawMessage) (json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(tool, &members); err != nil {
-		return nil, fmt.Errorf("decode tool: %w", err)
-	}
-	delete(members, "outputSchema")
-	return json.Marshal(members)
 }
 
 // requireApprovedTool answers the request and returns false if the tool is not

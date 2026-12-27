@@ -2,7 +2,9 @@ package policy
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -86,18 +88,40 @@ func (c *choices) arguments() map[string]any {
 	if c.number(4) > 0 {
 		arguments["a"] = c.argument()
 	}
+	if c.number(4) == 1 {
+		arguments["A"] = c.argument()
+	}
 	switch c.number(4) {
 	case 1:
 		arguments["b"] = c.argument()
-	case 2, 3:
+	case 2:
 		arguments["b"] = map[string]any{"c": c.argument()}
+	case 3:
+		arguments["b"] = map[string]any{pick(c, "c", "C"): c.argument(), "d": c.argument()}
 	}
 	return arguments
 }
 
+// ignoringCase returns the arguments as an MCP server sees them that ignores letter case,
+// and for which the unusual spelling wins.
+func ignoringCase(arguments map[string]any) map[string]any {
+	seen := maps.Clone(arguments)
+	for key, value := range arguments {
+		if object, ok := value.(map[string]any); ok {
+			value = ignoringCase(object)
+			seen[key] = value
+		}
+		if lower := strings.ToLower(key); lower != key {
+			seen[lower] = value
+		}
+	}
+	return seen
+}
+
 // FuzzPolicy makes a policy and a call. Whatever they are, these rules hold: a call that the
-// policy allows is one for a tool that the agent sees, a deny rule wins, and the order of the
-// rules does not matter.
+// policy allows is one for a tool that the agent sees, a deny rule wins, the order of the rules
+// does not matter, and an MCP server that ignores letter case does not get a call that the
+// policy would refuse.
 func FuzzPolicy(f *testing.F) {
 	f.Add([]byte(nil))
 	f.Add([]byte{1, 0, 1, 0, 2, 1, 1, 1, 0, 0, 1, 0, 3, 2, 1, 0, 1, 1, 3, 0})
@@ -135,6 +159,9 @@ func FuzzPolicy(f *testing.F) {
 		}
 		if policy.Authorize("agent", nil, "tool", arguments).Allowed {
 			t.Errorf("allowed without the scope: %s", show())
+		}
+		if decision.Allowed && !policy.Authorize("agent", scopes, "tool", ignoringCase(arguments)).Allowed {
+			t.Errorf("allowed, but not as a server reads it that ignores letter case: %s", show())
 		}
 		denied, allowed := false, false
 		for _, rule := range tool.Rules {
