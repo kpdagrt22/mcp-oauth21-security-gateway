@@ -124,7 +124,7 @@ func TestFailedWriteWithSeveralRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The three are at the end of one chain.
-	if _, problems := verify(t, recorder, logged); len(problems) != 1 || !strings.Contains(problems[0], "3") {
+	if _, problems := verify(t, recorder, logged); len(problems) != 1 || !strings.Contains(problems[0], "records 2 to 4 are missing") {
 		t.Errorf("Verify() problems = %q", problems)
 	}
 }
