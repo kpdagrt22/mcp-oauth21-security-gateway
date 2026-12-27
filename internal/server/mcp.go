@@ -41,9 +41,10 @@ func NewUpstreamHTTPClient(timeout time.Duration) *http.Client {
 			Timeout:   5 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          50,
-		MaxIdleConnsPerHost:   10,
+		ForceAttemptHTTP2: true,
+		// Calls at the same time above this number need a new connection each.
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   100,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,

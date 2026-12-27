@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,10 @@ import (
 )
 
 const migrationLockKey int64 = 0x4d43504741544531
+
+// minConnections is how many connections a gateway can open at least, unless the database
+// URL has pool_max_conns.
+const minConnections = 10
 
 // Store is a PostgreSQL-backed implementation of store.Store.
 type Store struct {
@@ -31,6 +36,11 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database URL: %w", err)
+	}
+	// The default is the number of CPUs, and at least 4. Audit records can use 4 of them at
+	// the same time, and then each call would wait before the gateway checks its token.
+	if !strings.Contains(databaseURL, "pool_max_conns") {
+		cfg.MaxConns = max(cfg.MaxConns, minConnections)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
