@@ -83,7 +83,7 @@ new      "echo"
 new      "get-annotated-message"
 new      "get-env"
 ...
-tools: differences from config/tools.json: 23
+tools: differences from config/tools.json: 24
 ```
 
 "New" means that nobody has approved these tools yet. That comes in step 6. Read the list now: is there a tool that no agent should ever use?

@@ -39,7 +39,7 @@ Next, put it in front of a real server: [a browser that may only open approved p
 
 ## Install
 
-- **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.4.1`
+- **Container image** (amd64 and arm64): `ghcr.io/kpdagrt22/mcp-oauth21-security-gateway:0.5.0`
 - **Kubernetes:** a [Helm chart](deploy/helm/mcp-oauth21-security-gateway/README.md)
 - **Binaries** for Linux, macOS and Windows: [releases](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/releases)
 
@@ -47,7 +47,7 @@ Each release is signed. This checks that the image was built from this repositor
 
 ```bash
 repo=kpdagrt22/mcp-oauth21-security-gateway
-gh attestation verify oci://ghcr.io/$repo:0.4.1 --repo $repo --signer-workflow $repo/.github/workflows/release.yml
+gh attestation verify oci://ghcr.io/$repo:0.5.0 --repo $repo --signer-workflow $repo/.github/workflows/release.yml
 ```
 
 [Check a release](docs/check-a-release.md) has the commands for the other files, for the list of components, and for building the same binary yourself.

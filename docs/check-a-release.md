@@ -30,7 +30,7 @@ A tag such as `0.4.1` can move to another image. So put the digest that you chec
 
 ## What is inside?
 
-From the release after 0.4.1 on, each release has a signed list of its components (SBOM, in the format SPDX), one for the image and one for the archives. To see the one of the image:
+From 0.5.0 on, each release has a signed list of its components (SBOM, in the format SPDX), one for the image and one for the archives. To see the one of the image:
 
 ```bash
 gh attestation verify oci://ghcr.io/$repo:<version> --repo $repo --signer-workflow $workflow \

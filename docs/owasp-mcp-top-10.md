@@ -92,7 +92,7 @@ The gateway is itself a part of your supply chain:
 | You can build a released binary again, and get the same file | `release.yml` runs [`rebuild-release.sh`](../scripts/rebuild-release.sh) |
 | Each pull request is searched for secrets, for known vulnerabilities in Go modules, and for security problems in the code | [`ci.yml`](../.github/workflows/ci.yml) runs Gitleaks and govulncheck, and [`codeql.yml`](../.github/workflows/codeql.yml) CodeQL |
 
-The releases have signatures since 0.1.0, and a list of components from the one after 0.4.1 on.
+The releases have signatures since 0.1.0, and a list of components since 0.5.0.
 
 **Not covered:** you can build the binaries again and compare them, but not the image. One person maintains this project, so changes have no review by a second one.
 
