@@ -179,11 +179,29 @@ func (s *Server) visibleTools(ctx context.Context, principal policy.Principal, o
 		if err := json.Unmarshal(tool, &named); err != nil {
 			return nil, fmt.Errorf("decode tool: %w", err)
 		}
-		if s.deps.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), named.Name) {
-			visible = append(visible, tool)
+		if !s.deps.Policy.MayCall(principal.Agent.ID, principal.Claims.Scopes(), named.Name) {
+			continue
 		}
+		if named, _ := s.deps.Policy.Tool(named.Name); len(named.HideInResult) > 0 {
+			var err error
+			if tool, err = withoutOutputSchema(tool); err != nil {
+				return nil, err
+			}
+		}
+		visible = append(visible, tool)
 	}
 	return visible, nil
+}
+
+// withoutOutputSchema is for a tool with hidden fields. Clients compare each result with
+// the schema, and would refuse one in which a required field is missing.
+func withoutOutputSchema(tool json.RawMessage) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(tool, &members); err != nil {
+		return nil, fmt.Errorf("decode tool: %w", err)
+	}
+	delete(members, "outputSchema")
+	return json.Marshal(members)
 }
 
 // requireApprovedTool answers the request and returns false if the tool is not

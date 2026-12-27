@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -315,8 +316,10 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 		// Clients need these two to negotiate a version, notice an unsupported
 		// method and replace an expired session.
 		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound) && guardrails.IsRPCError(body, request.ID) {
-			writeRPCBody(w, resp.StatusCode, body)
-			return
+			if body, err = s.hideFields(toolName, body, map[string]any{}); err == nil {
+				writeRPCBody(w, resp.StatusCode, body)
+				return
+			}
 		}
 		problem.WriteStatus(w, http.StatusBadGateway, "upstream_error", "Bad Gateway", "The upstream MCP server returned an error.")
 		return
@@ -362,6 +365,13 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 			return
 		}
 	}
+	record := map[string]any{"outcome": "allowed"}
+	if body, err = s.hideFields(toolName, body, record); err != nil {
+		recordFailure("invalid_response")
+		s.logger.WarnContext(ctx, "the policy hides fields of a result that the gateway cannot read", "agent_id", principal.Agent.ID, "tool", toolName, "error", err)
+		problem.WriteStatus(w, http.StatusBadGateway, "invalid_upstream_response", "Bad Gateway", "The upstream MCP server returned an invalid result.")
+		return
+	}
 	responseValue, err := guardrails.DecodeJSONValue(body)
 	if err != nil {
 		recordFailure("invalid_response")
@@ -373,14 +383,10 @@ func (s *Server) forwardMCP(w http.ResponseWriter, r *http.Request, request *gua
 	if toolName != "" {
 		eventType = "mcp.tool.completed"
 	}
-	if err := s.record(ctx, eventType, principal, map[string]any{
-		"method":   request.Method,
-		"tool":     toolName,
-		"outcome":  "allowed",
-		"status":   http.StatusOK,
-		"request":  s.requestTrace(request, toolName, arguments),
-		"response": s.deps.Redactor.Scrub(responseValue),
-	}); err != nil {
+	record["method"], record["tool"], record["status"] = request.Method, toolName, http.StatusOK
+	record["request"] = s.requestTrace(request, toolName, arguments)
+	record["response"] = s.deps.Redactor.Scrub(responseValue)
+	if err := s.record(ctx, eventType, principal, record); err != nil {
 		outcome = "audit_failed"
 		s.logger.ErrorContext(ctx, "failed to persist audit event", "event_type", eventType, "error", err)
 		problem.WriteStatus(w, http.StatusInternalServerError, "audit_failed", "Internal Server Error", "The request could not be audited.")
@@ -429,6 +435,35 @@ func (s *Server) redactedArguments(toolName string, arguments map[string]any) ma
 		}
 	}
 	return s.deps.Redactor.RedactArguments(arguments, rules)
+}
+
+// hideFields takes the fields out of the result of a tool that the policy hides, and
+// adds to the audit record what it did. In trial mode, it only says what it would do.
+func (s *Server) hideFields(toolName string, body []byte, record map[string]any) ([]byte, error) {
+	tool, _ := s.deps.Policy.Tool(toolName)
+	if len(tool.HideInResult) == 0 {
+		return body, nil
+	}
+	rules := make([]guardrails.HideRule, 0, len(tool.HideInResult))
+	for _, rule := range tool.HideInResult {
+		rules = append(rules, guardrails.HideRule{Field: rule.Field, Strategy: rule.Strategy})
+	}
+	filtered, hidden, err := s.deps.Redactor.HideInResponse(body, rules)
+	if s.trialMode {
+		record["would_hide_fields"] = hidden.Fields
+		if hidden.Withheld != "" || err != nil {
+			record["would_withhold"] = cmp.Or(hidden.Withheld, "result_invalid")
+		}
+		return body, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	record["hidden_fields"] = hidden.Fields
+	if hidden.Withheld != "" {
+		record["outcome"], record["reason"] = "withheld", hidden.Withheld
+	}
+	return filtered, nil
 }
 
 // record adds the session to an audit record, so that somebody who looks into an

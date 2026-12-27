@@ -23,7 +23,7 @@
 - **Tool lists:** `tools/list` leaves out the tools that the policy never lets this agent call. A tool stays in the list if it depends on the arguments. With [approved tools](#approved-tools), it also leaves out the ones that changed or are new. A list marked as cacheable for everybody (`cacheScope`) becomes private.
 - **Request headers:** `Mcp-Session-Id`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, plus trace context. `Authorization`, cookies and all others stay behind.
 - **Mismatched headers:** if `Mcp-Method` or `Mcp-Name` differs from the body, or one of these headers is repeated, the answer is `400` with JSON-RPC error `-32020`. `Mcp-Param-*` values are not compared with the arguments, so the policy does not cover them. The MCP server must reject a mismatch, as the MCP spec requires.
-- **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest.
+- **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest. The policy can [hide fields](#hide-fields-in-results) of a result.
 - **Upstream errors:** `400` and `404` pass through when the body is a JSON-RPC error, so that clients can negotiate a version or start a new session. Other errors become `502`.
 - **Origin:** a request with an `Origin` header from another site gets `403 origin_denied`.
 
@@ -110,7 +110,7 @@ A new policy can break agents that work today. In trial mode, the gateway lets e
 | Calls that a rule denies, or whose scope is missing | MCP methods other than the [forwarded ones](#what-mcp-forwards) |
 | Calls over the rate limit | With a file of [approved tools](#approved-tools): every tool that is not in it, or that changed |
 
-Agents also see every tool in `tools/list`, because they cannot try what they do not see.
+Agents also see every tool in `tools/list`, because they cannot try what they do not see. And they get the fields that the policy [hides in results](#hide-fields-in-results).
 
 So that nobody forgets it, the gateway logs a warning at the start, the approval page says that the agent can use every tool, and the metric `gateway_trial_mode` is `1`. An alert for it takes one line: `gateway_trial_mode == 1`.
 
@@ -278,6 +278,44 @@ When a list occurs along the path, the rule applies to the specified field
 in each object, including objects inside nested lists. Missing fields and
 non-object elements are ignored. The `mask`, `hash` and `remove` strategies
 operate on copies used for traces and logs; the forwarded request is unchanged.
+
+### Hide fields in results
+
+If an agent needs a tool, but not everything that the tool returns, name the fields in the policy:
+
+```json
+"customers.read": {
+  "requiredScopes": ["mcp:tools:read"],
+  "rules": [{ "id": "allow-support", "effect": "allow", "roles": ["support-agent"] }],
+  "hideInResult": [
+    { "field": "card", "strategy": "mask" },
+    { "field": "customer.email", "strategy": "remove" }
+  ]
+}
+```
+
+- **`field`** is the exact name, with the same upper and lower case. `card` counts wherever it is in the result, also in lists and in JSON inside a text. `customer.email` counts only directly in `customer`.
+- **`strategy`** is `remove`, `mask` or `hash`. `mask` leaves the last four characters if there are at least 12, otherwise none. With `hash`, the agent sees whether two values are the same, but not the value. The hashes change when you [replace the audit key](#replace-the-keys).
+
+**The result must be JSON,** as structured content or as text. In any other text, the data could be anywhere. The agent then gets an error that says so, instead of the result. The same happens with images and other files, and with error messages of the tool. The MCP server has done its work at this point.
+
+The audit record of the call has the result without these fields, and says what happened:
+
+| Part of the record | Meaning |
+| --- | --- |
+| `"hidden_fields": 2` | The agent got the result without 2 fields. Many servers send the same data twice, as structured content and as text, and then a field counts twice. With `0`, there was nothing to hide, or the name in your policy is wrong. |
+| `"outcome": "withheld"` | The agent got an error. `reason` is `result_not_json`, `result_not_text` (for example an image) or `error_text`. |
+
+**Try it first.** In [trial mode](#trial-mode), agents get everything, also these fields, and they are in the audit trail. The record says `would_hide_fields` and `would_withhold`. This lists the tools whose results agents would not get:
+
+```sh
+mcp-gateway audit -since 168h -type mcp.tool.completed |
+  jq -r 'select(.trace.would_withhold) | [.trace.tool, .trace.would_withhold] | @tsv' | sort | uniq -c
+```
+
+**What it does not find:** the same data in a field with another name, or in a sentence, such as a note with a card number in it. If the MCP server gets a new version, check the names again. [Approved tools](#approved-tools) tell you when a definition changes, but not when only the results do.
+
+`tools/list` leaves out the `outputSchema` of these tools, because clients would refuse a result without a field that the schema requires.
 
 ### Numeric policy conditions
 

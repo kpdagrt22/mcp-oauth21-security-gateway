@@ -158,6 +158,22 @@ func TestLoadRejectsInvalidPolicies(t *testing.T) {
 			wantErr: "schema validation",
 		},
 		{
+			name: "hidden field without a strategy",
+			mutate: func(doc map[string]any) {
+				tool := doc["tools"].(map[string]any)["tickets.read"].(map[string]any)
+				tool["hideInResult"] = []any{map[string]any{"field": "card"}}
+			},
+			wantErr: "schema validation",
+		},
+		{
+			name: "hidden field with an empty name in its path",
+			mutate: func(doc map[string]any) {
+				tool := doc["tools"].(map[string]any)["tickets.read"].(map[string]any)
+				tool["hideInResult"] = []any{map[string]any{"field": "customer..card", "strategy": "remove"}}
+			},
+			wantErr: "schema validation",
+		},
+		{
 			name: "missing tools",
 			mutate: func(doc map[string]any) {
 				delete(doc, "tools")

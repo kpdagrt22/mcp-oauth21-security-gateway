@@ -175,6 +175,14 @@
             "$ref": "#/$defs/redactionRule"
           }
         },
+        "hideInResult": {
+          "type": "array",
+          "description": "Fields that agents do not get in the result of this tool. If the result is not JSON, agents get an error instead.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/hideRule"
+          }
+        },
         "rateLimit": {
           "$ref": "#/$defs/rateLimit"
         }
@@ -361,6 +369,23 @@
           "items": {
             "$ref": "#/$defs/condition"
           }
+        }
+      }
+    },
+    "hideRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "strategy"],
+      "properties": {
+        "field": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^.]+(\\.[^.]+)*$",
+          "description": "Name of the field, wherever it is in the result. With the names of the objects around it, such as customer.email, it only counts there."
+        },
+        "strategy": {
+          "type": "string",
+          "enum": ["remove", "mask", "hash"]
         }
       }
     },

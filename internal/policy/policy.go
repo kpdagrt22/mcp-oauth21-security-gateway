@@ -47,6 +47,7 @@ type Tool struct {
 	RequiredScopes []string        `json:"requiredScopes"`
 	Rules          []Rule          `json:"rules"`
 	Redaction      []RedactionRule `json:"redaction,omitempty"`
+	HideInResult   []HideRule      `json:"hideInResult,omitempty"`
 	RateLimit      *RateLimit      `json:"rateLimit,omitempty"`
 }
 
@@ -71,6 +72,12 @@ type Condition struct {
 // RedactionRule declares an argument path redaction for traces and logs.
 type RedactionRule struct {
 	Argument string `json:"argument"`
+	Strategy string `json:"strategy"`
+}
+
+// HideRule names a field that agents do not get in the result of a tool.
+type HideRule struct {
+	Field    string `json:"field"`
 	Strategy string `json:"strategy"`
 }
 

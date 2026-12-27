@@ -6,7 +6,7 @@ The list is the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-top-10/) of
 
 | Risk | Does the gateway help? | The biggest gap |
 | --- | --- | --- |
-| [MCP01](#mcp01-token-mismanagement-and-secret-exposure) Token mismanagement and secret exposure | Partly | A secret in the result of a tool reaches the agent |
+| [MCP01](#mcp01-token-mismanagement-and-secret-exposure) Token mismanagement and secret exposure | Partly | A secret in the result of a tool reaches the agent, unless your policy names the field |
 | [MCP02](#mcp02-privilege-escalation-via-scope-creep) Privilege escalation via scope creep | Mostly | Nobody is asked before a single risky call |
 | [MCP03](#mcp03-tool-poisoning) Tool poisoning | Partly | A tool that was harmful from the start |
 | [MCP04](#mcp04-software-supply-chain-attacks-and-dependency-tampering) Supply chain attacks | No | It knows nothing about the software of your MCP server |
@@ -34,12 +34,13 @@ Each protection below names the test that proves it. A test in CI checks that th
 | One command ends all sessions of an agent at once, including access tokens already issued | [`TestListAndEndSessions`](../internal/store/postgres/sessions_test.go), [`TestEndSessionsCatchesClientsInTheMiddleOfARequest`](../internal/store/postgres/sessions_test.go) |
 | The signing key and the audit key can be replaced while agents work. A stolen signing key is worthless at once | [`TestReplaceKeysWhileGatewaysRun`](../cmd/gateway/keys_test.go) |
 | With [the audit key in AWS KMS](reference.md#the-audit-key-in-aws-kms), not even the gateway can read the audit trail | [`TestAuditKeyInKMS`](../cmd/gateway/kms_test.go) |
+| Agents do not get the fields of a result that [your policy hides](reference.md#hide-fields-in-results). If the gateway cannot find the fields, they get nothing of the result | [`TestHiddenFieldsReachNeitherAgentNorAuditTrail`](../internal/server/hide_test.go), [`TestResultsWithoutFieldsAreWithheld`](../internal/guardrails/hide_test.go) |
 | The MCP server never gets the token of the agent | [`TestMCPToolsCallAllowedRedactsTraceButForwardsOriginal`](../internal/server/mcp_test.go) |
 | Known forms of secrets and personal data are removed from the audit trail before it is encrypted | [`TestRedactorScrubsPIIAndSecrets`](../internal/guardrails/redact_test.go), [`TestMCPToolsCallAllowedRedactsTraceButForwardsOriginal`](../internal/server/mcp_test.go) |
 
 **Not covered:**
 
-- **Results reach the agent unchanged.** If a tool returns a password, the model has it. Leave such tools out of your policy. ([#50](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/50))
+- **The gateway does not search results for secrets.** If a tool returns a password in a field that your policy does not name, or in a sentence, the model has it.
 - Secrets in an unusual form stay in the audit trail, unless your policy removes the argument.
 - The key that signs tokens is an environment variable. Whoever reads it can issue tokens until you [replace it](reference.md#replace-the-keys).
 - Secrets that are stored in the MCP server or in the client
@@ -183,7 +184,7 @@ This risk is about the memory of agents: what one user or task leaves behind rea
 **Not covered:**
 
 - **What the client keeps, for how long, and whom it shows it to**
-- Personal data in results reaches the agent. The gateway removes it only from its own records.
+- Personal data in results reaches the agent, except for the fields that [your policy hides](reference.md#hide-fields-in-results).
 - What the MCP server itself keeps for all its users, outside of sessions
 
 ## Something wrong or missing?

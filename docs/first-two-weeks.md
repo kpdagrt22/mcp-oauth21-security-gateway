@@ -154,7 +154,7 @@ gw audit -type mcp.tool.would_deny -tool get-structured-content | jq -c .trace.a
 | Always the same few values | A list of them, with `in` |
 | A number that should have a limit | `lessThan`, see [numeric conditions](reference.md#numeric-policy-conditions) |
 | Only the agent's own customer, project or tenant | A comparison with the agent, as in the [example policy](../configs/policy.example.json) |
-| Personal data or secrets | `redaction`, so that they are not in the audit trail |
+| Personal data or secrets | `redaction`, so that they are not in the audit trail. For results, [`hideInResult`](reference.md#hide-fields-in-results), so that the agent does not get them either |
 | Nobody needs the tool | Nothing. What is not in the policy will be refused. |
 
 This rule allows the weather for two cities:

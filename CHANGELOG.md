@@ -8,6 +8,7 @@
 - **See which permissions nobody uses.** `mcp-gateway permissions` lists the tools that each agent may call, how often it did in the last 90 days, and when it did last. It also says if the audit trail does not go back that far. [How to read it](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#unused-permissions). (#52)
 - **Replace the keys while agents work.** `GATEWAY_JWT_OTHER_KEYS` and `GATEWAY_TRACE_OTHER_KEYS` have the keys that the gateway still accepts, or already does. No session ends, and old audit records stay readable. [Step by step](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#replace-the-keys). (#49)
 - **The audit key can stay in AWS KMS.** Set `GATEWAY_TRACE_KMS_KEY`. The gateway then only needs the permission to write records, and only the people with `kms:Decrypt` can read them. [Permissions and details](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#the-audit-key-in-aws-kms). (#49)
+- **Hide fields of a result from agents.** With `hideInResult`, the policy names the fields that agents do not get, for example a card number. They are not in the audit trail either. If the result is not JSON, the agent gets an error instead, and trial mode shows you before which tools that affects. [How it works](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#hide-fields-in-results). (#50)
 
 ## 0.4.1
 
