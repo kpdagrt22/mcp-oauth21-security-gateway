@@ -44,7 +44,7 @@
 | `GATEWAY_HTTP_IDLE_TIMEOUT` | `60s` | Maximum idle keep-alive time |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | Optional OTLP/HTTP base URL; empty = local no-export tracing |
 | `OTEL_SERVICE_NAME` | `mcp-oauth21-security-gateway` | `service.name` resource attribute |
-| `GATEWAY_DATABASE_URL` | `""` (in-memory store) | PostgreSQL DSN; required in staging/production. Startup applies pending embedded migrations. |
+| `GATEWAY_DATABASE_URL` | `""` (in-memory store) | PostgreSQL DSN; required in staging/production. Startup applies pending embedded migrations. A gateway opens up to 10 connections, or one for each CPU if it has more. To change that, add `pool_max_conns=20` to the DSN. |
 | `GATEWAY_POLICY_PATH` | `configs/policy.example.json` | Policy file validated against the embedded Draft 2020-12 schema |
 | `GATEWAY_TOOLS_PATH` | `""` (no check) | File of [approved tools](#approved-tools) and instructions. Agents cannot use a tool that differs from it. |
 | `GATEWAY_SERVERS_PATH` | `""` | List of [several MCP servers](#several-mcp-servers). It replaces `GATEWAY_UPSTREAM_MCP_URL`, `GATEWAY_POLICY_PATH` and `GATEWAY_TOOLS_PATH`. |

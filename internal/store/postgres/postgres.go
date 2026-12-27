@@ -19,7 +19,7 @@ import (
 
 const migrationLockKey int64 = 0x4d43504741544531
 
-// minConnections is how many connections a gateway can open at least, unless the database
+// minConnections is how many connections a gateway may at least open, unless the database
 // URL has pool_max_conns.
 const minConnections = 10
 
@@ -33,14 +33,9 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	if databaseURL == "" {
 		return nil, errors.New("postgres: database URL is required")
 	}
-	cfg, err := pgxpool.ParseConfig(databaseURL)
+	cfg, err := poolConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse database URL: %w", err)
-	}
-	// The default is the number of CPUs, and at least 4. Audit records can use 4 of them at
-	// the same time, and then each call would wait before the gateway checks its token.
-	if !strings.Contains(databaseURL, "pool_max_conns") {
-		cfg.MaxConns = max(cfg.MaxConns, minConnections)
+		return nil, err
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -51,6 +46,19 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 	return &Store{pool: pool}, nil
+}
+
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse database URL: %w", err)
+	}
+	// The default is the number of CPUs, and at least 4. Audit records can use 4 of them at
+	// the same time, and then each call would wait before the gateway checks its token.
+	if !strings.Contains(databaseURL, "pool_max_conns") {
+		cfg.MaxConns = max(cfg.MaxConns, minConnections)
+	}
+	return cfg, nil
 }
 
 // Close closes the database pool.
