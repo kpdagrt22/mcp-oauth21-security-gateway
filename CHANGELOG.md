@@ -16,6 +16,7 @@
 - **OAuth errors have an `error_description`,** so clients can show why something failed.
 - **Almost three times as many calls per second,** and each one takes less time. The gateway looks for personal data only where it can be, stores the audit records of several calls together, and keeps more connections open. With a result of 1 MB, it used to need half a second only to look for personal data, and now about a tenth of that. The gateway now opens up to 10 connections to the database. If yours has few, add `pool_max_conns` to `GATEWAY_DATABASE_URL`.
 - **Numbers for the speed of the gateway,** with a load test that you can run yourself, and that CI runs for every change. [How fast is the gateway?](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/performance.md) (#53)
+- **Upgrade while agents work, and go back if you have to.** CI now tests this for every change: the last release and the new version run side by side with one database, and sessions, audit records and settings work with both. [What to know before](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#upgrade-to-a-new-version). (#54)
 
 ## 0.4.1
 

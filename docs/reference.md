@@ -625,6 +625,14 @@ So run the commands that read with the role of an auditor, for example on their 
 
 The signing key for tokens cannot be in KMS yet.
 
+### Upgrade to a new version
+
+Read the [changelog](../CHANGELOG.md), then replace the image. Agents can go on working: the old and the new version run side by side with the same database, and each one accepts the sessions of the other. The new version updates the database when it starts. The Helm chart starts a new pod before it stops an old one.
+
+You can also go back to the version before. The database stays as it is. First take everything out of your settings, the policy and the file of approved tools that only the new version knows.
+
+CI tests both for every change, [with agents that are signed in](../scripts/test-upgrade.py), from the last release to the new version and back. It does not test an upgrade that skips a release.
+
 ## Observability Reference
 
 ### Tracing & structured logging

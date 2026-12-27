@@ -142,6 +142,9 @@ jobs:
       - name: Run the guide for the first two weeks
         run: GATEWAY_IMAGE=mcp-gateway:ci-test python3 scripts/test-guide.py
 
+      - name: Upgrade from the last release and go back
+        run: NEW_IMAGE=mcp-gateway:ci-test python3 scripts/test-upgrade.py
+
   speed:
     name: speed
     runs-on: ubuntu-latest
