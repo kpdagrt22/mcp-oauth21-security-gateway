@@ -171,12 +171,12 @@ func (h *hider) text(object map[string]any) error {
 }
 
 // requireSpelling refuses these names in another letter case, such as Content. Some
-// clients ignore the case, and would read a second result that the gateway did not filter.
+// programs ignore the case, and would read something that the gateway did not check.
 func requireSpelling(object map[string]any, names ...string) error {
 	for key := range object {
 		for _, name := range names {
 			if key != name && strings.EqualFold(key, name) {
-				return fmt.Errorf("guardrails: the response has %q instead of %q", key, name)
+				return fmt.Errorf("guardrails: the message has %q instead of %q", key, name)
 			}
 		}
 	}

@@ -103,7 +103,7 @@ The gateway runs no commands. It can only limit what reaches the tool that does.
 | Protection | Test |
 | --- | --- |
 | A rule can allow a list of values for an argument, and nothing else | [`TestEvalConditionOperatorsAndPaths`](../internal/policy/condition_test.go) |
-| Requests that two programs could read differently are refused | [`TestParseRPCRequestRejectsAmbiguousJSON`](../internal/guardrails/strictjson_test.go), [`TestMCPHeaderMismatchIsNotForwarded`](../internal/server/client_compat_test.go) |
+| Requests that two programs could read differently are refused | [`TestParseRPCRequestRejectsAmbiguousJSON`](../internal/guardrails/strictjson_test.go), [`TestNamesInOtherLetterCaseAreNotForwarded`](../internal/server/client_compat_test.go), [`TestMCPHeaderMismatchIsNotForwarded`](../internal/server/client_compat_test.go) |
 
 **Not covered:**
 

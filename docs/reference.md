@@ -24,6 +24,7 @@
 - **Instructions of the server:** with [approved tools](#approved-tools), only the approved text.
 - **Request headers:** `Mcp-Session-Id`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, plus trace context. `Authorization`, cookies and all others stay behind.
 - **Mismatched headers:** if `Mcp-Method` or `Mcp-Name` differs from the body, or one of these headers is repeated, the answer is `400` with JSON-RPC error `-32020`. `Mcp-Param-*` values are not compared with the arguments, so the policy does not cover them. The MCP server must reject a mismatch, as the MCP spec requires.
+- **Names in another letter case:** some MCP servers take `Name` for `name`. So a tool call with `Name` or `Arguments` gets `400`. A call with `Amount` gets `403` if a rule for the tool reads `amount`, and the record has the reason `argument_in_other_letter_case`. If the tool really has both, name both in its rules.
 - **Responses:** the client always gets JSON. From an event stream, the gateway returns the message that answers the request and drops the rest. The policy can [hide fields](#hide-fields-in-results) of a result.
 - **Upstream errors:** `400` and `404` pass through when the body is a JSON-RPC error, so that clients can negotiate a version or start a new session. Other errors become `502`.
 - **Origin:** a request with an `Origin` header from another site gets `403 origin_denied`.
@@ -323,7 +324,8 @@ Whoever has the key can read every record, so treat the output like the data its
 Redaction rules use dotted paths such as `arguments.customers.notes`.
 When a list occurs along the path, the rule applies to the specified field
 in each object, including objects inside nested lists. Missing fields and
-non-object elements are ignored. The `mask`, `hash` and `remove` strategies
+non-object elements are ignored. The letter case does not matter:
+a rule for `arguments.card` also applies to `Card`. The `mask`, `hash` and `remove` strategies
 operate on copies used for traces and logs; the forwarded request is unchanged.
 
 ### Hide fields in results

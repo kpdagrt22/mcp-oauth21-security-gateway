@@ -72,6 +72,27 @@ func TestMCPEventStreamAndSession(t *testing.T) {
 	}
 }
 
+// An MCP server written in Go may ignore the letter case, and then uses the last of these.
+func TestNamesInOtherLetterCaseAreNotForwarded(t *testing.T) {
+	t.Parallel()
+	for params, want := range map[string]int{
+		`{"name":"tickets.read","arguments":{"tenant":"acme-dev"}}`:                                 http.StatusOK,
+		`{"name":"tickets.read","arguments":{"tenant":"acme-dev"},"Name":"refunds.create"}`:         http.StatusBadRequest,
+		`{"name":"tickets.read","arguments":{"tenant":"acme-dev"},"Arguments":{"tenant":"other"}}`:  http.StatusBadRequest,
+		`{"name":"tickets.read","arguments":{"tenant":"acme-dev","Tenant":"other"}}`:                http.StatusForbidden,
+		`{"name":"tickets.read","arguments":{"tenant":"acme-dev","ticket_id":"T-1","Ticket_ID":2}}`: http.StatusOK,
+	} {
+		env := newMCPTestEnv(t, nil, 4096, nil)
+		rec := env.postWith(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`, nil)
+		if rec.Code != want {
+			t.Errorf("%s = %d %s, want %d", params, rec.Code, rec.Body.String(), want)
+		}
+		if got := len(env.upstream.all()); (got == 1) != (want == http.StatusOK) {
+			t.Errorf("%s: upstream requests = %d", params, got)
+		}
+	}
+}
+
 func TestMCPHeaderMismatchIsNotForwarded(t *testing.T) {
 	t.Parallel()
 

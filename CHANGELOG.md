@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**This version has a security fix. Everyone should upgrade,** above all if your MCP server is written in Go.
+
+- **Policy bypass (high).** An agent with access to one tool could run others, or go over a limit for an argument, by adding a name in another letter case: `"Name"` next to `"name"`, or `"Amount"` next to `"amount"`. The gateway checked one, and an MCP server that ignores the letter case used the other. We could do it with servers built on the official Go SDK 1.2.0 and on mcp-go 0.43.0, and with an argument also on mcp-go 1.10.0. The gateway now refuses such a call, with `400` for the name of the tool and `403` for an argument that a rule reads. Redaction in the audit trail ignores the letter case too. The fix in 0.1.1 did not go far enough.
+
+  The audit trail shows the arguments in both spellings. It does not show a second `"Name"`, so to find that, compare it with the log of your MCP server.
 - **Alerts see the first event.** The metrics for OAuth events, rejections, MCP decisions and audit records now exist from the start, with the value 0. Until now, each one appeared with its first event, and the usual alert for a stolen token missed exactly that one. (#75)
 - **A call is in the log if its audit record gets lost.** If the database fails while the MCP server works on a call, the agent gets an error, but the work may be done. The log now has a line about it, with the tool, the agent and `"stored":false`, and `audit -verify -log` reports the record as missing. [What to do then](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#if-the-database-fails). (#71)
 - **Move old audit records out of the database.** `mcp-gateway archive` writes them into a file, still encrypted, and then deletes exactly these from the database. `mcp-gateway audit -archive` reads and checks the file, also without the database. [How it works](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#keep-old-records-somewhere-else). (#48)

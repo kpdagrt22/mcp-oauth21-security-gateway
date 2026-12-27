@@ -31,8 +31,8 @@ func TestParseRPCRequestRejectsAmbiguousJSON(t *testing.T) {
 func TestParseRPCRequestAcceptsUnambiguousJSON(t *testing.T) {
 	t.Parallel()
 
-	// Keys may repeat in different objects. Inside params, letter case makes
-	// two different keys for every parser.
+	// Keys may repeat in different objects. The names that matter in params are up to
+	// ToolCall and to the policy.
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"name":"y","list":[{"a":1},{"a":2},[],{}]}}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"id":1,"ID":2}}}`,

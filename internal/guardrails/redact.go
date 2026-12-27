@@ -98,21 +98,23 @@ func (r *Redactor) applyPath(current any, segments []string, strategy string) {
 			r.applyPath(child, segments, strategy)
 		}
 	case map[string]any:
-		value, exists := object[segments[0]]
-		if !exists {
-			return
-		}
-		if len(segments) > 1 {
-			r.applyPath(value, segments[1:], strategy)
-			return
-		}
-		switch strategy {
-		case "remove":
-			delete(object, segments[0])
-		case "mask":
-			object[segments[0]] = maskValue(value)
-		case "hash":
-			object[segments[0]] = hashValue(r.hashKey, value)
+		// Some MCP servers ignore the letter case, so Password can be a password too.
+		for key, value := range object {
+			if !strings.EqualFold(key, segments[0]) {
+				continue
+			}
+			if len(segments) > 1 {
+				r.applyPath(value, segments[1:], strategy)
+				continue
+			}
+			switch strategy {
+			case "remove":
+				delete(object, key)
+			case "mask":
+				object[key] = maskValue(value)
+			case "hash":
+				object[key] = hashValue(r.hashKey, value)
+			}
 		}
 	}
 }

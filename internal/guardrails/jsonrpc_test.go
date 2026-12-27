@@ -127,6 +127,8 @@ func TestToolCallExtraction(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":42}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tickets.read","arguments":[]}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tickets.read","arguments":null}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tickets.read","Name":"refunds.create"}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tickets.read","arguments":{"tenant":"a"},"argument\u017f":{"tenant":"b"}}}`,
 	}
 	for _, raw := range invalid {
 		parsed, parseErr := ParseRPCRequest([]byte(raw))

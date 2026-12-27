@@ -241,3 +241,18 @@ func TestRedactArgumentsTraversesNestedLists(t *testing.T) {
 		t.Error("redacting nested lists mutated original arguments")
 	}
 }
+
+func TestRedactArgumentsIgnoresLetterCase(t *testing.T) {
+	t.Parallel()
+	redactor, err := NewRedactor(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := redactor.RedactArguments(map[string]any{
+		"card": "a-long-value-1", "Card": "a-long-value-2", "User": map[string]any{"PIN": 1, "name": "x"},
+	}, []RedactionRule{{Argument: "arguments.card", Strategy: "mask"}, {Argument: "arguments.user.pin", Strategy: "remove"}})
+	want := map[string]any{"card": "****ue-1", "Card": "****ue-2", "User": map[string]any{"name": "x"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("RedactArguments() = %v, want %v", got, want)
+	}
+}

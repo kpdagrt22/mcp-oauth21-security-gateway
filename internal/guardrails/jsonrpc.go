@@ -63,6 +63,9 @@ func (r *RPCRequest) ToolCall() (string, map[string]any, error) {
 	if r.Params == nil {
 		return "", nil, fmt.Errorf("%w: tools/call params are required", ErrInvalidJSONRPC)
 	}
+	if err := requireSpelling(r.Params, "name", "arguments"); err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrInvalidJSONRPC, err)
+	}
 	nameValue, ok := r.Params["name"]
 	if !ok {
 		return "", nil, fmt.Errorf("%w: tools/call params.name is required", ErrInvalidJSONRPC)

@@ -103,6 +103,7 @@ type Policy struct {
 	agentsByID      map[string]Agent
 	agentsBySubject map[string]Agent
 	tools           map[string]Tool
+	arguments       map[string]argumentNames // that the rules of each tool read
 	telemetry       *observability.Telemetry
 }
 
@@ -181,6 +182,10 @@ func Load(data []byte) (*Policy, error) {
 		agentsByID:      make(map[string]Agent, len(doc.Agents)),
 		agentsBySubject: make(map[string]Agent, len(doc.Agents)),
 		tools:           doc.Tools,
+		arguments:       make(map[string]argumentNames, len(doc.Tools)),
+	}
+	for name, tool := range doc.Tools {
+		compiled.arguments[name] = namesIn(tool.Rules)
 	}
 	for _, agent := range doc.Agents {
 		compiled.agentsByID[agent.ID] = agent
@@ -344,6 +349,9 @@ func (p *Policy) authorize(agentID string, tokenScopes []string, toolName string
 	agent, tool, reason := p.resolve(agentID, tokenScopes, toolName)
 	if reason != "" {
 		return Decision{Allowed: false, Reason: reason}
+	}
+	if p.arguments[toolName].misspelled(arguments) {
+		return Decision{Allowed: false, Reason: "argument_in_other_letter_case"}
 	}
 
 	allowed := false
