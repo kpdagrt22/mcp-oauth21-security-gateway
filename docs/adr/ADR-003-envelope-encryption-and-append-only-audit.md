@@ -98,7 +98,7 @@ There is **no plaintext trace or payload column**. Immutability is enforced by P
 ### Negative / Trade-offs
 
 - Encrypted traces cannot be queried/searched by content in SQL; only metadata (`event_id`, `agent_id`, `event_type`, `occurred_at`, `key_id`) is available to the database. Incident workflows must decrypt through the audit reader.
-- Key rotation is not automatic yet; multiple historical `key_id`s must remain available to decrypt old rows.
+- Key rotation is not automatic. Old keys must stay in `GATEWAY_TRACE_OTHER_KEYS` to decrypt old rows, see [Replace the keys](../reference.md#replace-the-keys).
 - The local KEK wrapper is only as strong as secret delivery for `GATEWAY_TRACE_KEK`; production should use AWS KMS or an external KMS/HSM.
 - `/mcp` adds one synchronous encryption+insert per completed request; this is intentional for fail-closed auditing and is measurable via `gateway_audit_operations_total`.
 
@@ -111,7 +111,7 @@ There is **no plaintext trace or payload column**. Immutability is enforced by P
 ## Upgrade Path
 
 1. **AWS KMS `KeyWrapper` (Project 3):** implement `KeyWrapper` using `kms.Decrypt`/`kms.GenerateDataKey` (or `Encrypt`/`Decrypt` for DEKs), mapping `event_id` and `agent_id` to KMS `EncryptionContext`, and return the KMS key ARN/alias as `KeyID()`. No audit table schema change is required; `wrapped_dek` stores the KMS ciphertext blob.
-2. **Key rotation / multi-key ring:** make the wrapper hold a current key plus previous key IDs; `UnwrapDEK` selects by `record.key_id`, while new records always use the current key. Keep retired KEKs available for the retention period.
+2. **Key rotation / multi-key ring** (done, with `GATEWAY_TRACE_OTHER_KEYS`): make the wrapper hold a current key plus previous key IDs; `UnwrapDEK` selects by `record.key_id`, while new records always use the current key. Keep retired KEKs available for the retention period.
 3. **Immutable external archive** (done differently in [ADR-009](ADR-009-archive-of-old-audit-records.md)): stream `audit_events` rows (still encrypted) to an S3 bucket with Object Lock or to a separate append-only logging account for defense against privileged DB operators; use the same envelope format or re-wrap with KMS.
 4. **Retention and maintenance:** add scheduled jobs for expired auth-code/refresh-token cleanup; keep audit retention explicit and documented for compliance needs.
 5. **Reader tooling:** provide an authorized decrypt/verify CLI or read-only service using `KeyWrapper.UnwrapDEK` and AAD checks, with access audited separately.

@@ -38,7 +38,7 @@ func TestKeycloakSignIn(t *testing.T) {
 	env.svc.company, err = NewCompanySignIn(CompanySignInConfig{ //nolint:gosec // Belongs to the test realm.
 		Issuer: issuer, ClientID: "mcp-gateway", ClientSecret: "keycloak-test-secret",
 		Scopes: []string{"openid", "email", "profile"}, GroupsClaim: "groups",
-		RedirectURL: gateway.URL + CallbackPath, Key: bytes.Repeat([]byte{7}, 32),
+		RedirectURL: gateway.URL + CallbackPath, Keys: [][]byte{bytes.Repeat([]byte{7}, 32)},
 	})
 	if err != nil {
 		t.Fatal(err)

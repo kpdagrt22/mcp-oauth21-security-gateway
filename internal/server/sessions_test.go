@@ -32,9 +32,11 @@ func TestSessionBelongsToOneSignIn(t *testing.T) {
 	refreshed := env.token(t, func(c *oauth.Claims) { c.JWTID = "jti-2" })
 	other := env.token(t, func(c *oauth.Claims) { c.SessionID = "family-2" })
 
-	newGateway := func(key byte) *Server {
+	newGateway := func(keys ...byte) *Server {
 		deps := env.server.deps
-		deps.SessionKey = bytes.Repeat([]byte{key}, 32)
+		for _, key := range keys {
+			deps.SessionKeys = append(deps.SessionKeys, bytes.Repeat([]byte{key}, 32))
+		}
 		return New(config.Defaults(), discardLogger(), deps)
 	}
 	send := func(gateway *Server, token, session, body string) *httptest.ResponseRecorder {
@@ -48,6 +50,7 @@ func TestSessionBelongsToOneSignIn(t *testing.T) {
 		return rec
 	}
 	first, second, otherKey := newGateway(1), newGateway(1), newGateway(2)
+	replaced := newGateway(2, 1)
 	call := toolCallBody(t, 7, "tickets.read", map[string]any{"tenant": "acme-dev"})
 
 	session := send(first, mine, "", rpcBody(t, 1, "initialize", nil)).Header().Get("Mcp-Session-Id")
@@ -62,6 +65,15 @@ func TestSessionBelongsToOneSignIn(t *testing.T) {
 		if rec.Code != http.StatusOK || rec.Header().Get("Mcp-Session-Id") != session {
 			t.Errorf("%s: %d, session %q, want 200 and the same session", name, rec.Code, rec.Header().Get("Mcp-Session-Id"))
 		}
+	}
+	// A gateway with a new key accepts the ID, and answers with one from the new key.
+	rec := send(replaced, mine, session, call)
+	renewed := rec.Header().Get("Mcp-Session-Id")
+	if rec.Code != http.StatusOK || !strings.HasPrefix(renewed, "session.1.") || renewed == session {
+		t.Errorf("a gateway with a new key: %d, session %q, want 200 and a new signature", rec.Code, renewed)
+	}
+	if rec := send(otherKey, mine, renewed, call); rec.Code != http.StatusOK {
+		t.Errorf("the new session ID without the old key: %d, want 200", rec.Code)
 	}
 	forwarded := env.upstream.all()
 	for _, request := range forwarded[1:] {

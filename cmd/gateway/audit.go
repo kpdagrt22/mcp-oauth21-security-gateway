@@ -172,7 +172,7 @@ func openTraceEncryptor(cfg config.Config) (*envelope.Encryptor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode GATEWAY_TRACE_KEK: %w", err)
 	}
-	return newTraceEncryptor(cfg.TraceKeyID, kek)
+	return newTraceEncryptor(cfg, kek)
 }
 
 // maxShownProblems keeps the output readable, for example with the wrong key.
@@ -189,6 +189,9 @@ func verifyAudit(ctx context.Context, recorder *audit.Recorder, logged map[strin
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "Checked %d records in %d chains.\n", summary.Records, summary.Chains)
+	if summary.OlderKey > 0 {
+		_, _ = fmt.Fprintf(stdout, "Keep the older keys: %d records need one of GATEWAY_TRACE_OTHER_KEYS.\n", summary.OlderKey)
+	}
 	if summary.Unprotected > 0 {
 		_, _ = fmt.Fprintf(stdout, "Not protected: %d records from before version 0.3.0. If one of them is missing, this check cannot see it.\n", summary.Unprotected)
 	}
@@ -237,12 +240,26 @@ func timeFlag(target *time.Time, now time.Time) func(string) error {
 	}
 }
 
-func newTraceEncryptor(keyID string, kek []byte) (*envelope.Encryptor, error) {
-	keyWrapper, err := envelope.NewAESGCMKeyWrapper(keyID, kek)
+// newTraceEncryptor encrypts new records with kek, and can also read the ones of the
+// other keys.
+func newTraceEncryptor(cfg config.Config, kek []byte) (*envelope.Encryptor, error) {
+	keyWrapper, err := envelope.NewAESGCMKeyWrapper(cfg.TraceKeyID, kek)
 	if err != nil {
 		return nil, fmt.Errorf("initialize trace key wrapper: %w", err)
 	}
-	encryptor, err := envelope.NewEncryptor(keyWrapper)
+	var others []envelope.KeyWrapper
+	for _, key := range cfg.TraceOtherKeys {
+		kek, err := decodeBase64Key(key.KEK)
+		if err != nil {
+			return nil, fmt.Errorf("decode the key %q in GATEWAY_TRACE_OTHER_KEYS: %w", key.ID, err)
+		}
+		other, err := envelope.NewAESGCMKeyWrapper(key.ID, kek)
+		if err != nil {
+			return nil, fmt.Errorf("initialize the trace key %q: %w", key.ID, err)
+		}
+		others = append(others, other)
+	}
+	encryptor, err := envelope.NewEncryptor(keyWrapper, others...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize trace encryptor: %w", err)
 	}

@@ -20,6 +20,7 @@ type Summary struct {
 	Chains      int
 	Unprotected int // records from before version 0.3.0, without a position
 	Archived    int // records that are only in an archive, and not in the given one
+	OlderKey    int // readable records that were encrypted with another key than the current one
 }
 
 // Verify checks that every record is there and unchanged. It passes each problem
@@ -40,6 +41,8 @@ func (r *Recorder) Verify(ctx context.Context, logged map[string]int64, archive 
 		_, record, err := r.open(ctx, event)
 		if err != nil {
 			report(fmt.Sprintf("record %s: %v", event.EventID, err))
+		} else if event.KeyID != r.encryptor.KeyID() {
+			summary.OlderKey++
 		}
 		if event.Chain == "" {
 			if err == nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -37,6 +38,12 @@ type testGateway struct {
 
 func startTestGateway(t *testing.T) *testGateway {
 	t.Helper()
+	return startTestGatewayWith(t, nil)
+}
+
+// startTestGatewayWith has settings that are different from the usual ones.
+func startTestGatewayWith(t *testing.T, settings map[string]string) *testGateway {
+	t.Helper()
 	dsn := os.Getenv("GATEWAY_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("GATEWAY_TEST_DATABASE_URL is not set")
@@ -56,8 +63,9 @@ func startTestGateway(t *testing.T) *testGateway {
 	}
 	dsn += "&search_path=" + schema
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Mcp-Session-Id", cmp.Or(r.Header.Get("Mcp-Session-Id"), "upstream-session"))
 		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`)
 	}))
 	t.Cleanup(upstream.Close)
@@ -65,12 +73,10 @@ func startTestGateway(t *testing.T) *testGateway {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, metricsAddress := freeAddress(t), freeAddress(t)
+	address := freeAddress(t)
 	gateway := &testGateway{t: t, url: "http://" + address}
 	for name, value := range map[string]string{
 		"GATEWAY_ENV":              "test",
-		"GATEWAY_HTTP_ADDR":        address,
-		"GATEWAY_METRICS_ADDR":     metricsAddress,
 		"GATEWAY_DATABASE_URL":     dsn,
 		"GATEWAY_POLICY_PATH":      "../../configs/policy.example.json",
 		"GATEWAY_TOOLS_PATH":       "",
@@ -82,26 +88,10 @@ func startTestGateway(t *testing.T) *testGateway {
 	} {
 		t.Setenv(name, value)
 	}
-
-	runCtx, stop := context.WithCancel(ctx)
-	stopped := make(chan error, 1)
-	go func() { stopped <- run(runCtx, slog.New(slog.DiscardHandler)) }()
-	t.Cleanup(func() {
-		stop()
-		if err := <-stopped; err != nil {
-			t.Errorf("gateway: %v", err)
-		}
-	})
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		resp, err := http.Get(gateway.url + "/readyz")
-		if err == nil {
-			_ = resp.Body.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the gateway does not start: %v", err)
-		}
+	for name, value := range settings {
+		t.Setenv(name, value)
 	}
+	gateway.start(address)
 
 	persistence, err := postgres.Open(ctx, dsn)
 	if err != nil {
@@ -116,6 +106,33 @@ func startTestGateway(t *testing.T) *testGateway {
 		t.Fatal(err)
 	}
 	return gateway
+}
+
+// start runs a gateway with the settings in the environment until the end of the test.
+func (g *testGateway) start(address string) {
+	t := g.t
+	t.Helper()
+	t.Setenv("GATEWAY_HTTP_ADDR", address)
+	t.Setenv("GATEWAY_METRICS_ADDR", freeAddress(t))
+	runCtx, stop := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- run(runCtx, slog.New(slog.DiscardHandler)) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-stopped; err != nil {
+			t.Errorf("gateway: %v", err)
+		}
+	})
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		resp, err := http.Get(g.url + "/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the gateway does not start: %v", err)
+		}
+	}
 }
 
 func freeAddress(t *testing.T) string {

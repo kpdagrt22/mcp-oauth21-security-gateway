@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -43,31 +44,28 @@ type AccessTokenVerifier interface {
 type JWTManager struct {
 	issuer     string
 	privateKey ed25519.PrivateKey
-	publicKey  ed25519.PublicKey
+	publicKeys []ed25519.PublicKey // also the one of privateKey
 }
 
-// NewJWTManager constructs an Ed25519 JWT manager from a 32-byte seed.
-func NewJWTManager(issuer string, seed []byte) (*JWTManager, error) {
+// NewJWTManager constructs an Ed25519 JWT manager from 32-byte seeds. It signs with
+// seed. It also accepts tokens that were signed with the others, so that a key can be
+// replaced while tokens are in use.
+func NewJWTManager(issuer string, seed []byte, others ...[]byte) (*JWTManager, error) {
 	if strings.TrimSpace(issuer) == "" {
 		return nil, errors.New("oauth: JWT issuer is required")
 	}
-	if len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("oauth: Ed25519 seed must be %d bytes", ed25519.SeedSize)
+	manager := &JWTManager{issuer: issuer}
+	for i, seed := range append([][]byte{seed}, others...) {
+		if len(seed) != ed25519.SeedSize {
+			return nil, fmt.Errorf("oauth: Ed25519 seed must be %d bytes", ed25519.SeedSize)
+		}
+		privateKey := ed25519.NewKeyFromSeed(seed)
+		if i == 0 {
+			manager.privateKey = privateKey
+		}
+		manager.publicKeys = append(manager.publicKeys, privateKey.Public().(ed25519.PublicKey))
 	}
-	seedCopy := make([]byte, len(seed))
-	copy(seedCopy, seed)
-	privateKey := ed25519.NewKeyFromSeed(seedCopy)
-	publicKey, ok := privateKey.Public().(ed25519.PublicKey)
-	if !ok {
-		return nil, errors.New("oauth: failed to derive Ed25519 public key")
-	}
-	publicCopy := make([]byte, len(publicKey))
-	copy(publicCopy, publicKey)
-	return &JWTManager{
-		issuer:     issuer,
-		privateKey: privateKey,
-		publicKey:  publicCopy,
-	}, nil
+	return manager, nil
 }
 
 // Issuer returns the configured token issuer.
@@ -147,7 +145,9 @@ func (m *JWTManager) parseVerified(raw string) (Claims, error) {
 		return Claims{}, fmt.Errorf("%w: malformed signature", ErrInvalidToken)
 	}
 	signingInput := []byte(parts[0] + "." + parts[1])
-	if !ed25519.Verify(m.publicKey, signingInput, signature) {
+	if !slices.ContainsFunc(m.publicKeys, func(key ed25519.PublicKey) bool {
+		return ed25519.Verify(key, signingInput, signature)
+	}) {
 		return Claims{}, fmt.Errorf("%w: signature verification failed", ErrInvalidToken)
 	}
 

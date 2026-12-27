@@ -32,7 +32,9 @@ const (
 	envOAuthIssuer          = "GATEWAY_OAUTH_ISSUER"
 	envAudience             = "GATEWAY_AUDIENCE"
 	envJWTPrivateKey        = "GATEWAY_JWT_PRIVATE_KEY"
+	envJWTOtherKeys         = "GATEWAY_JWT_OTHER_KEYS"
 	envTraceKEK             = "GATEWAY_TRACE_KEK"
+	envTraceOtherKeys       = "GATEWAY_TRACE_OTHER_KEYS"
 	envApprovers            = "GATEWAY_APPROVERS"
 	envClients              = "GATEWAY_CLIENTS"
 	envOIDCIssuer           = "GATEWAY_OIDC_ISSUER"
@@ -84,11 +86,15 @@ type Config struct {
 	PolicyPath  string
 	ToolsPath   string
 	// TrialMode lets calls through that the policy forbids, and records them.
-	TrialMode       bool
-	OAuthIssuer     string
-	Audience        string
-	JWTPrivateKey   string
-	TraceKEK        string
+	TrialMode     bool
+	OAuthIssuer   string
+	Audience      string
+	JWTPrivateKey string
+	// JWTOtherKeys sign nothing, but the gateway accepts what they signed.
+	JWTOtherKeys []string
+	TraceKEK     string
+	// TraceOtherKeys encrypt nothing, but the gateway can read what they encrypted.
+	TraceOtherKeys  []TraceKey
 	Approvers       string
 	Clients         string
 	OIDC            OIDCConfig
@@ -99,6 +105,12 @@ type Config struct {
 	AuthCodeTTL     time.Duration
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
+}
+
+// TraceKey is a key for audit records. Each record says which one it needs.
+type TraceKey struct {
+	ID  string
+	KEK string
 }
 
 // OIDCConfig connects the approval page to the company login. Without an Issuer,
@@ -183,8 +195,20 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envOIDCGroupsClaim, &cfg.OIDC.GroupsClaim)
 	setString(envTraceKeyID, &cfg.TraceKeyID)
 	setString(envUpstreamMCPURL, &cfg.UpstreamMCPURL)
+	var jwtOtherKeys, traceOtherKeys string
+	setString(envJWTOtherKeys, &jwtOtherKeys)
+	setString(envTraceOtherKeys, &traceOtherKeys)
 
 	var errs []error
+	cfg.JWTOtherKeys = splitList(jwtOtherKeys)
+	for _, entry := range splitList(traceOtherKeys) {
+		// A key contains no equals sign, an ID may.
+		if end := strings.LastIndexByte(entry, '='); end >= 0 {
+			cfg.TraceOtherKeys = append(cfg.TraceOtherKeys, TraceKey{ID: strings.TrimSpace(entry[:end]), KEK: strings.TrimSpace(entry[end+1:])})
+		} else {
+			cfg.TraceOtherKeys = append(cfg.TraceOtherKeys, TraceKey{KEK: entry})
+		}
+	}
 	cfg.ShutdownTimeout = durationFromLookup(lookup, envShutdownTimeout, cfg.ShutdownTimeout, &errs)
 	cfg.HTTP.ReadHeaderTimeout = durationFromLookup(lookup, envHTTPReadHeader, cfg.HTTP.ReadHeaderTimeout, &errs)
 	cfg.HTTP.ReadTimeout = durationFromLookup(lookup, envHTTPReadTimeout, cfg.HTTP.ReadTimeout, &errs)
@@ -347,6 +371,29 @@ func (c Config) Validate() error {
 		}
 	}
 
+	// The errors do not repeat the entries, because these are secrets.
+	for i, key := range c.JWTOtherKeys {
+		if err := validateBase64Key(key); err != nil {
+			errs = append(errs, fmt.Errorf("%s: key %d %w", envJWTOtherKeys, i+1, err))
+		}
+	}
+	// Records would get the wrong ID if only the key or only its ID was replaced. Then
+	// two of these are the same.
+	traceKeyIDs, traceKeys := map[string]bool{c.TraceKeyID: true}, map[string]bool{c.TraceKEK: true}
+	for i, key := range c.TraceOtherKeys {
+		switch err := validateBase64Key(key.KEK); {
+		case key.ID == "":
+			errs = append(errs, fmt.Errorf("%s: entry %d must look like ID=key", envTraceOtherKeys, i+1))
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: the key of entry %d %w", envTraceOtherKeys, i+1, err))
+		case traceKeyIDs[key.ID]:
+			errs = append(errs, fmt.Errorf("%s: entry %d has the same ID as another key; a new key in %s needs a new ID in %s", envTraceOtherKeys, i+1, envTraceKEK, envTraceKeyID))
+		case traceKeys[key.KEK]:
+			errs = append(errs, fmt.Errorf("%s: entry %d is the same key as another one, with a different ID; %s and %s have to change together", envTraceOtherKeys, i+1, envTraceKEK, envTraceKeyID))
+		}
+		traceKeyIDs[key.ID], traceKeys[key.KEK] = true, true
+	}
+
 	if c.Environment == "staging" || c.Environment == "production" {
 		if c.DatabaseURL == "" {
 			errs = append(errs, fmt.Errorf("%s is required in %s", envDatabaseURL, c.Environment))
@@ -438,6 +485,17 @@ func validateAbsoluteHTTPURL(raw string) error {
 		return errors.New("must not include a fragment")
 	}
 	return nil
+}
+
+// splitList splits at commas and leaves out empty entries.
+func splitList(raw string) []string {
+	var entries []string
+	for entry := range strings.SplitSeq(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
 }
 
 func validateBase64Key(raw string) error {

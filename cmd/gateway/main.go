@@ -154,11 +154,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer persistence.Close()
 
-	jwtSeed, err := resolveJWTSeed(cfg, logger)
+	jwtSeeds, err := resolveJWTSeeds(cfg, logger)
 	if err != nil {
 		return err
 	}
-	jwtManager, err := oauth.NewJWTManager(cfg.OAuthIssuer, jwtSeed)
+	jwtManager, err := oauth.NewJWTManager(cfg.OAuthIssuer, jwtSeeds[0], jwtSeeds[1:]...)
 	if err != nil {
 		return fmt.Errorf("initialize JWT manager: %w", err)
 	}
@@ -167,7 +167,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	encryptor, err := newTraceEncryptor(cfg.TraceKeyID, traceKEK)
+	encryptor, err := newTraceEncryptor(cfg, traceKEK)
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	company, err := newCompanySignIn(ctx, cfg, jwtSeed, logger)
+	company, err := newCompanySignIn(ctx, cfg, jwtSeeds, logger)
 	if err != nil {
 		return err
 	}
@@ -241,7 +241,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	upstreamClient := server.NewUpstreamHTTPClient(cfg.UpstreamTimeout)
-	sessionKey := sha256.Sum256(append([]byte("mcp-oauth21-gateway:mcp-session-key:v1\x00"), jwtSeed...))
 	deps := server.Dependencies{
 		OAuth:          oauthHandler,
 		Policy:         policyEngine,
@@ -255,7 +254,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		UpstreamClient: upstreamClient,
 		Telemetry:      telemetry,
 		ApprovedTools:  approvedTools,
-		SessionKey:     sessionKey[:],
+		SessionKeys:    deriveKeys("mcp-session-key", jwtSeeds),
 	}
 	if upstreamURL != nil {
 		deps.ToolClient = &tools.Client{
@@ -277,6 +276,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		"upstream_configured", upstreamURL != nil,
 		"tools_need_approval", approvedTools != nil,
 		"trial_mode", cfg.TrialMode,
+		"other_signing_keys", len(cfg.JWTOtherKeys),
+		"other_audit_keys", len(cfg.TraceOtherKeys),
 	)
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -331,6 +332,34 @@ func storeKind(cfg config.Config) string {
 		return "memory"
 	}
 	return "postgres"
+}
+
+// resolveJWTSeeds returns the seed that signs first, and then the ones that the gateway
+// only accepts.
+func resolveJWTSeeds(cfg config.Config, logger *slog.Logger) ([][]byte, error) {
+	seed, err := resolveJWTSeed(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+	seeds := [][]byte{seed}
+	for _, key := range cfg.JWTOtherKeys {
+		seed, err := decodeBase64Key(key)
+		if err != nil {
+			return nil, fmt.Errorf("decode GATEWAY_JWT_OTHER_KEYS: %w", err)
+		}
+		seeds = append(seeds, seed)
+	}
+	return seeds, nil
+}
+
+// deriveKeys returns a key for another purpose from each seed.
+func deriveKeys(purpose string, seeds [][]byte) [][]byte {
+	var keys [][]byte
+	for _, seed := range seeds {
+		key := sha256.Sum256(append([]byte("mcp-oauth21-gateway:"+purpose+":v1\x00"), seed...))
+		keys = append(keys, key[:])
+	}
+	return keys
 }
 
 func resolveJWTSeed(cfg config.Config, logger *slog.Logger) ([]byte, error) {
@@ -390,11 +419,10 @@ func resolveClients(cfg config.Config, agents oauth.AgentCatalog, logger *slog.L
 }
 
 // newCompanySignIn returns nil if the company login is not configured.
-func newCompanySignIn(ctx context.Context, cfg config.Config, jwtSeed []byte, logger *slog.Logger) (*oauth.CompanySignIn, error) {
+func newCompanySignIn(ctx context.Context, cfg config.Config, jwtSeeds [][]byte, logger *slog.Logger) (*oauth.CompanySignIn, error) {
 	if cfg.OIDC.Issuer == "" {
 		return nil, nil
 	}
-	key := sha256.Sum256(append([]byte("mcp-oauth21-gateway:company-sign-in-key:v1\x00"), jwtSeed...))
 	company, err := oauth.NewCompanySignIn(oauth.CompanySignInConfig{
 		Issuer:       cfg.OIDC.Issuer,
 		ClientID:     cfg.OIDC.ClientID,
@@ -402,7 +430,7 @@ func newCompanySignIn(ctx context.Context, cfg config.Config, jwtSeed []byte, lo
 		Scopes:       strings.Fields(cfg.OIDC.Scopes),
 		GroupsClaim:  cfg.OIDC.GroupsClaim,
 		RedirectURL:  strings.TrimRight(cfg.OAuthIssuer, "/") + oauth.CallbackPath,
-		Key:          key[:],
+		Keys:         deriveKeys("company-sign-in-key", jwtSeeds),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize company login: %w", err)

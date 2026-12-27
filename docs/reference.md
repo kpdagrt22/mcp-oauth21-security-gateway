@@ -50,6 +50,7 @@
 | `GATEWAY_OAUTH_ISSUER` | `http://localhost:8080` | OAuth issuer URL and JWT `iss`; explicit value required in staging/production |
 | `GATEWAY_AUDIENCE` | `http://localhost:8080/mcp` | Required `resource`/JWT `aud`; explicit value required in staging/production |
 | `GATEWAY_JWT_PRIVATE_KEY` | `""` | Unpadded base64url 32-byte Ed25519 seed; required in staging/production |
+| `GATEWAY_JWT_OTHER_KEYS` | `""` | More signing keys, separated by commas. The gateway accepts their tokens, but does not sign with them. See [Replace the keys](#replace-the-keys). |
 | `GATEWAY_TRACE_KEK` | `""` | Unpadded base64url 32-byte AES-256 KEK; required in staging/production |
 | `GATEWAY_APPROVERS` | `""` | JSON array of the people who may approve agents, see [Approvers](#approvers); required in staging/production. Empty refuses every request. |
 | `GATEWAY_CLIENTS` | `""` | JSON array of the clients that may connect without a row in the database, see [Clients](#clients) |
@@ -58,7 +59,8 @@
 | `GATEWAY_OIDC_CLIENT_SECRET` | `""` | Client secret of the gateway at the provider; required with `GATEWAY_OIDC_ISSUER` |
 | `GATEWAY_OIDC_SCOPES` | `openid email profile` | Scopes to ask the provider for, separated by spaces |
 | `GATEWAY_OIDC_GROUPS_CLAIM` | `groups` | Claim of the ID token that lists a person's groups |
-| `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | Key identifier stored with encrypted audit rows |
+| `GATEWAY_TRACE_KEY_ID` | `local-dev-v1` | The name of `GATEWAY_TRACE_KEK`. Each audit record says which key it needs. |
+| `GATEWAY_TRACE_OTHER_KEYS` | `""` | More audit keys, as `ID=key,ID=key`. The gateway only reads old records with them. See [Replace the keys](#replace-the-keys). |
 | `GATEWAY_UPSTREAM_MCP_URL` | `""` | Upstream MCP HTTP(S) endpoint; `/mcp` returns `503` if unset; required in staging/production |
 | `GATEWAY_UPSTREAM_TIMEOUT` | `10s` | Upstream HTTP client timeout (must be less than `GATEWAY_HTTP_WRITE_TIMEOUT`) |
 | `GATEWAY_MAX_REQUEST_BYTES` | `1048576` | Maximum request and upstream response body size |
@@ -266,7 +268,7 @@ For AWS, there is a [Terraform module for a bucket](https://github.com/kpdagrt22
 
 #### Protect the key
 
-Whoever has the key can read every record, so treat the output like the data itself. Arguments are redacted as the policy says.
+Whoever has the key can read every record, so treat the output like the data itself. Arguments are redacted as the policy says. You can [replace the key](#replace-the-keys) without losing old records.
 
 ### Argument redaction
 
@@ -383,6 +385,26 @@ mcp-gateway -hash-password
 Type the password when asked, then copy the printed line into `password_hash`. The bcrypt cost must be between 10 and 14. In a Compose file, write every `$` as `$$`.
 
 Use a long random password: there is no MFA. Sign-in attempts are limited to 10 per username, then one every 10 seconds.
+
+### Replace the keys
+
+The gateway has a key that signs tokens and a key for the audit trail. You can replace both, or one of them, while agents work. No session ends, and all records stay readable. It takes three changes, because old and new pods run side by side for a moment, and each one has to accept what the others wrote:
+
+| | `GATEWAY_JWT_PRIVATE_KEY` | `GATEWAY_JWT_OTHER_KEYS` | `GATEWAY_TRACE_KEK` | `GATEWAY_TRACE_KEY_ID` | `GATEWAY_TRACE_OTHER_KEYS` |
+| --- | --- | --- | --- | --- | --- |
+| Before | old | | old | `2025` | |
+| 1. Accept the new keys | old | **new** | old | `2025` | `2026=`**new** |
+| 2. Use them | **new** | old | **new** | `2026` | `2025=`old |
+| 3. A day later: forget the old signing key | **new** | | **new** | `2026` | `2025=`old |
+
+Create each new key with `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'`. Restart the gateway after each change, and wait until no old pod is left.
+
+- **The new audit key needs a new ID.** If you never set one, the old ID is `local-dev-v1`. Put the ID into the same Secret as the key, so that they change together. If only one of them changed, the new pods do not start, and the old ones go on.
+- **Keep the old audit key** as long as there are records that need it. `mcp-gateway audit -verify` says how many are in the database. [Archives](#keep-old-records-somewhere-else) need it too.
+- **After step 3,** the MCP server may see that a client starts a new session, if the old one was open all the time.
+- **A stolen signing key:** go to step 3 at once, without the old key. All access tokens end, and agents get a new one without another approval.
+- **A stolen audit key:** whoever has it can still read the old records, if they also get into the database. A new key only protects new records. You can [move the old ones](#keep-old-records-somewhere-else) to a safer place.
+- **The hashes in the audit trail change** with the audit key. The same phone number has another `hash` value afterwards.
 
 ## Observability Reference
 

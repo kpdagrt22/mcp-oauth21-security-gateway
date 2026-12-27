@@ -147,12 +147,19 @@ func newCompanyEnv(t *testing.T) *companyEnv {
 	return env
 }
 
-func newTestCompanySignIn(t *testing.T, issuer string) *CompanySignIn {
+func newTestCompanySignIn(t *testing.T, issuer string, keys ...byte) *CompanySignIn {
 	t.Helper()
+	if keys == nil {
+		keys = []byte{7}
+	}
+	var fullKeys [][]byte
+	for _, key := range keys {
+		fullKeys = append(fullKeys, bytes.Repeat([]byte{key}, 32))
+	}
 	company, err := NewCompanySignIn(CompanySignInConfig{
 		Issuer: issuer, ClientID: testCompanyClient, ClientSecret: testCompanySecret,
 		Scopes: []string{"openid", "email"}, GroupsClaim: "groups",
-		RedirectURL: testIssuer + CallbackPath, Key: bytes.Repeat([]byte{7}, 32),
+		RedirectURL: testIssuer + CallbackPath, Keys: fullKeys,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -384,6 +391,30 @@ func TestCompanyCallbackNeedsTheBrowserThatStarted(t *testing.T) {
 			rec := env.do(change(env, env.start(t)))
 			if rec.Code != http.StatusBadRequest || env.provider.exchanges != 0 {
 				t.Fatalf("callback = %d after %d exchanges, want 400 after none", rec.Code, env.provider.exchanges)
+			}
+		})
+	}
+}
+
+// TestCompanySignInDuringKeyReplacement starts a sign-in with the old key. The person
+// comes back to a gateway that has a new one.
+func TestCompanySignInDuringKeyReplacement(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		keys []byte
+		want int
+	}{
+		{"the old key is still accepted", []byte{8, 7}, http.StatusOK},
+		{"only the new key", []byte{8}, http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			env := newCompanyEnv(t)
+			callback := env.start(t)
+			env.svc.company = newTestCompanySignIn(t, env.provider.URL, test.keys...)
+			if rec := env.do(callback); rec.Code != test.want {
+				t.Errorf("callback = %d, want %d", rec.Code, test.want)
 			}
 		})
 	}

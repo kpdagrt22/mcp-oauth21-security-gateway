@@ -46,18 +46,33 @@ type Encrypted struct {
 // Encryptor encrypts plaintext with a fresh random DEK and nonce per record.
 type Encryptor struct {
 	wrapper KeyWrapper
+	readers map[string]KeyWrapper // by key ID, also the one of wrapper
 	random  io.Reader
 }
 
-// NewEncryptor constructs an Encryptor using crypto/rand.
-func NewEncryptor(wrapper KeyWrapper) (*Encryptor, error) {
-	if wrapper == nil {
-		return nil, errors.New("envelope: key wrapper is required")
+// NewEncryptor constructs an Encryptor using crypto/rand. It encrypts with wrapper.
+// The others are only for records that were encrypted before a key was replaced.
+func NewEncryptor(wrapper KeyWrapper, others ...KeyWrapper) (*Encryptor, error) {
+	readers := make(map[string]KeyWrapper, 1+len(others))
+	for _, reader := range append([]KeyWrapper{wrapper}, others...) {
+		if reader == nil {
+			return nil, errors.New("envelope: key wrapper is required")
+		}
+		id := reader.KeyID()
+		if id == "" {
+			return nil, errors.New("envelope: key wrapper ID is required")
+		}
+		if readers[id] != nil {
+			return nil, fmt.Errorf("envelope: two keys have the ID %q", id)
+		}
+		readers[id] = reader
 	}
-	if wrapper.KeyID() == "" {
-		return nil, errors.New("envelope: key wrapper ID is required")
-	}
-	return &Encryptor{wrapper: wrapper, random: rand.Reader}, nil
+	return &Encryptor{wrapper: wrapper, readers: readers, random: rand.Reader}, nil
+}
+
+// KeyID returns the ID of the key for new records.
+func (e *Encryptor) KeyID() string {
+	return e.wrapper.KeyID()
 }
 
 // AAD returns the canonical additional authenticated data binding ciphertext
@@ -125,14 +140,15 @@ func (e *Encryptor) Decrypt(ctx context.Context, encrypted Encrypted, eventID, a
 	if eventID == "" || agentID == "" {
 		return nil, fmt.Errorf("%w: missing AAD identifiers", ErrDecrypt)
 	}
-	if encrypted.KeyID != e.wrapper.KeyID() {
-		return nil, fmt.Errorf("%w: unsupported key ID", ErrDecrypt)
+	reader := e.readers[encrypted.KeyID]
+	if reader == nil {
+		return nil, fmt.Errorf("%w: there is no key with the ID %q", ErrDecrypt, encrypted.KeyID)
 	}
 	if len(encrypted.Nonce) != NonceSize || len(encrypted.Ciphertext) == 0 || len(encrypted.WrappedDEK) == 0 {
 		return nil, fmt.Errorf("%w: malformed envelope", ErrDecrypt)
 	}
 
-	dek, err := e.wrapper.UnwrapDEK(ctx, encrypted.WrappedDEK, eventID, agentID)
+	dek, err := reader.UnwrapDEK(ctx, encrypted.WrappedDEK, eventID, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: unwrap DEK", ErrDecrypt)
 	}

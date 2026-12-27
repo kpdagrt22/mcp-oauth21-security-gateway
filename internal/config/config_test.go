@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"encoding/base64"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,10 @@ func mapLookup(values map[string]string) lookupFunc {
 
 func testKey() string {
 	return base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+}
+
+func filledKey(value byte) string {
+	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{value}, 32))
 }
 
 func productionEnv() map[string]string {
@@ -41,7 +47,7 @@ func TestLoadDefaults(t *testing.T) {
 	}
 
 	want := Defaults()
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("load() = %+v, want %+v", got, want)
 	}
 	// The docs promise it.
@@ -153,6 +159,10 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "JWT key wrong length", env: map[string]string{envJWTPrivateKey: base64.RawURLEncoding.EncodeToString([]byte("short"))}, wantErr: envJWTPrivateKey},
 		{name: "trace KEK wrong base64", env: map[string]string{envTraceKEK: "!!!"}, wantErr: envTraceKEK},
 		{name: "trace KEK wrong length", env: map[string]string{envTraceKEK: base64.RawURLEncoding.EncodeToString([]byte("short"))}, wantErr: envTraceKEK},
+		{name: "other JWT key wrong length", env: map[string]string{envJWTOtherKeys: testKey() + ",c2hvcnQ"}, wantErr: envJWTOtherKeys + ": key 2 must decode to exactly 32 bytes"},
+		{name: "other trace key without ID", env: map[string]string{envTraceOtherKeys: testKey()}, wantErr: envTraceOtherKeys + ": entry 1 must look like ID=key"},
+		{name: "other trace key with padding", env: map[string]string{envTraceOtherKeys: "2025=" + testKey() + "="}, wantErr: envTraceOtherKeys + ": the key of entry 1 must decode"},
+		{name: "two other trace keys with one ID", env: map[string]string{envTraceOtherKeys: "2025=" + testKey() + ",2025=" + testKey()}, wantErr: envTraceOtherKeys + ": entry 2 has the same ID"},
 	}
 
 	for _, test := range tests {
@@ -167,6 +177,54 @@ func TestLoadInvalidValues(t *testing.T) {
 				t.Fatalf("load() error = %q, want it to contain %q", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadOtherKeys(t *testing.T) {
+	t.Parallel()
+	env := productionEnv()
+	env[envJWTOtherKeys] = " " + testKey() + " , " + testKey() + ","
+	env[envTraceOtherKeys] = "2025=" + filledKey(1) + ", team=a = " + filledKey(2)
+	got, err := load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{testKey(), testKey()}; !reflect.DeepEqual(got.JWTOtherKeys, want) {
+		t.Errorf("JWTOtherKeys = %q, want %q", got.JWTOtherKeys, want)
+	}
+	if want := []TraceKey{{ID: "2025", KEK: filledKey(1)}, {ID: "team=a", KEK: filledKey(2)}}; !reflect.DeepEqual(got.TraceOtherKeys, want) {
+		t.Errorf("TraceOtherKeys = %+v, want %+v", got.TraceOtherKeys, want)
+	}
+
+	// Somebody pastes a key into the wrong place. The error must not contain it.
+	secret := base64.RawURLEncoding.EncodeToString([]byte("a secret that is too long for a key"))
+	_, err = load(mapLookup(map[string]string{envJWTOtherKeys: secret, envTraceOtherKeys: secret + ",2025=" + secret}))
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("load() error = %v, want one without the key", err)
+	}
+}
+
+// TestHalfReplacedTraceKey changes the key, its ID and the list of other keys one by
+// one, as it happens if they are not in the same Secret. Records would get the wrong ID.
+func TestHalfReplacedTraceKey(t *testing.T) {
+	t.Parallel()
+	before := []string{filledKey(1), "2025", "2026=" + filledKey(2)}
+	after := []string{filledKey(2), "2026", "2025=" + filledKey(1)}
+	for changed := range 8 {
+		env := productionEnv()
+		for i, name := range []string{envTraceKEK, envTraceKeyID, envTraceOtherKeys} {
+			env[name] = before[i]
+			if changed&(1<<i) != 0 {
+				env[name] = after[i]
+			}
+		}
+		_, err := load(mapLookup(env))
+		if complete := changed == 0 || changed == 7; (err == nil) != complete {
+			t.Errorf("key %.4s, ID %s, others %.9s: %v", env[envTraceKEK], env[envTraceKeyID], env[envTraceOtherKeys], err)
+		}
+		if err != nil && !strings.Contains(err.Error(), envTraceKeyID) {
+			t.Errorf("error = %v, want one that names %s", err, envTraceKeyID)
+		}
 	}
 }
 

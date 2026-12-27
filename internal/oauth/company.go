@@ -54,16 +54,17 @@ type CompanySignInConfig struct {
 	// RedirectURL is the callback of this gateway. It has to be registered at
 	// the provider.
 	RedirectURL string
-	// Key encrypts what the browser carries between the steps of a sign-in. All
-	// replicas need the same key.
-	Key []byte
+	// Keys encrypt what the browser carries between the steps of a sign-in. The first
+	// one is for new values, the others are only for reading. All replicas need the
+	// same keys.
+	Keys [][]byte
 }
 
 // CompanySignIn signs approvers in at the company's identity provider. It keeps
 // no state: the browser carries it, encrypted, in a cookie and a form field.
 type CompanySignIn struct {
 	cfg   CompanySignInConfig
-	aead  cipher.AEAD
+	aeads []cipher.AEAD
 	http  *http.Client
 	slots chan struct{}
 	now   func() time.Time
@@ -112,20 +113,27 @@ func NewCompanySignIn(cfg CompanySignInConfig) (*CompanySignIn, error) {
 	if !slices.Contains(cfg.Scopes, oidc.ScopeOpenID) {
 		return nil, errors.New("oauth: company sign-in scopes must contain openid")
 	}
-	if len(cfg.Key) != 32 {
-		return nil, errors.New("oauth: company sign-in key must have 32 bytes")
+	if len(cfg.Keys) == 0 {
+		return nil, errors.New("oauth: company sign-in needs a key")
 	}
-	block, err := aes.NewCipher(cfg.Key)
-	if err != nil {
-		return nil, fmt.Errorf("oauth: company sign-in cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("oauth: company sign-in cipher: %w", err)
+	var aeads []cipher.AEAD
+	for _, key := range cfg.Keys {
+		if len(key) != 32 {
+			return nil, errors.New("oauth: company sign-in key must have 32 bytes")
+		}
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, fmt.Errorf("oauth: company sign-in cipher: %w", err)
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, fmt.Errorf("oauth: company sign-in cipher: %w", err)
+		}
+		aeads = append(aeads, aead)
 	}
 	return &CompanySignIn{
 		cfg:   cfg,
-		aead:  aead,
+		aeads: aeads,
 		http:  &http.Client{Timeout: companyHTTPTimeout},
 		slots: make(chan struct{}, companyMaxExchanges),
 		now:   time.Now,
@@ -336,25 +344,31 @@ func (c *CompanySignIn) seal(purpose string, value any) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("oauth: seal %s: %w", purpose, err)
 	}
-	nonce := make([]byte, c.aead.NonceSize(), c.aead.NonceSize()+len(plaintext)+c.aead.Overhead())
+	aead := c.aeads[0]
+	nonce := make([]byte, aead.NonceSize(), aead.NonceSize()+len(plaintext)+aead.Overhead())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("oauth: seal %s: %w", purpose, err)
 	}
-	return base64.RawURLEncoding.EncodeToString(c.aead.Seal(nonce, nonce, plaintext, []byte(purpose))), nil
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, plaintext, []byte(purpose))), nil
 }
 
 func (c *CompanySignIn) unseal(purpose, sealed string, value any) error {
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(sealed)
-	if err != nil || len(raw) < c.aead.NonceSize() {
-		return errSealedInvalid
-	}
-	nonce, ciphertext := raw[:c.aead.NonceSize()], raw[c.aead.NonceSize():]
-	plaintext, err := c.aead.Open(nil, nonce, ciphertext, []byte(purpose))
 	if err != nil {
 		return errSealedInvalid
 	}
-	if err := json.Unmarshal(plaintext, value); err != nil {
-		return errSealedInvalid
+	for _, aead := range c.aeads {
+		if len(raw) < aead.NonceSize() {
+			break
+		}
+		plaintext, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(purpose))
+		if err != nil {
+			continue
+		}
+		if err := json.Unmarshal(plaintext, value); err != nil {
+			break
+		}
+		return nil
 	}
-	return nil
+	return errSealedInvalid
 }

@@ -52,9 +52,10 @@ type Dependencies struct {
 	// ToolClient, or every call is refused.
 	ApprovedTools *tools.Approved
 	ToolClient    *tools.Client
-	// SessionKey signs the IDs of MCP sessions. Without it, the gateway uses a random
-	// key, and clients have to start a new session if they reach another gateway.
-	SessionKey []byte
+	// SessionKeys are for the IDs of MCP sessions. The first one signs, the others are
+	// only accepted. Without a key, the gateway uses a random one, and clients have to
+	// start a new session if they reach another gateway.
+	SessionKeys [][]byte
 }
 
 // Server owns the HTTP server lifecycle and its handlers.
@@ -85,11 +86,12 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		toolCheck:       newToolCheck(),
 		// The part of the time for an answer that the call itself cannot use.
 		toolCheckTimeout: cfg.HTTP.WriteTimeout - cfg.UpstreamTimeout,
-		sessions:         deps.SessionKey,
+		sessions:         deps.SessionKeys,
 	}
 	if len(srv.sessions) == 0 {
-		srv.sessions = make([]byte, sha256.Size)
-		_, _ = rand.Read(srv.sessions) // never fails
+		key := make([]byte, sha256.Size)
+		_, _ = rand.Read(key) // never fails
+		srv.sessions = sessionSigner{key}
 	}
 
 	deps.Telemetry.TrialMode(cfg.TrialMode)

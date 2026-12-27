@@ -28,7 +28,7 @@ resource "aws_secretsmanager_secret_version" "jwt_private_key" {
 }
 
 resource "aws_secretsmanager_secret" "trace_kek" {
-  #checkov:skip=CKV2_AWS_57:Trace KEK is generated per stack and injected at task launch; rotating it requires a planned re-encryption migration, not an automated Lambda.
+  #checkov:skip=CKV2_AWS_57:Trace KEK is generated per stack and injected at task launch; replacing it takes three steps and keeps the old key for reading (docs/reference.md, Replace the keys), not an automated Lambda.
   name                    = "${local.name}/trace-kek"
   description             = "AES-256 trace envelope KEK (base64url, 32 bytes) for the local KeyWrapper."
   kms_key_id              = var.kms_key_arn

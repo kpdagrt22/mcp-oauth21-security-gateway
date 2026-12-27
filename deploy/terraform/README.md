@@ -114,7 +114,7 @@ checkov -d deploy/terraform --framework terraform --compact --quiet
 
 Checkov skips are inline, narrow, and explained:
 
-- `CKV2_AWS_57` (Secrets Manager automatic rotation): lab secrets are generated per stack and injected at task launch; signing/KEK rotation needs coordinated redeploy/re-encryption, not an ad-hoc Lambda.
+- `CKV2_AWS_57` (Secrets Manager automatic rotation): lab secrets are generated per stack and injected at task launch; [replacing them](../../docs/reference.md#replace-the-keys) takes three deployments, not an ad-hoc Lambda.
 - `CKV_AWS_18`, `CKV2_AWS_62`, `CKV_AWS_144` (ALB access-log S3 bucket access logging, event notifications, cross-region replication): this is a single-region write-only log sink; ALB access logging itself is enabled and KMS-encrypted.
 
 ## Security Notes

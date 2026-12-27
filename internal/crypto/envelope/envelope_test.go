@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -202,6 +203,56 @@ func TestKeyWrappersAreKeyAndAADBound(t *testing.T) {
 	}
 	if _, err := wrapperA.UnwrapDEK(ctx, []byte("short"), "event-1", "agent-1"); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("UnwrapDEK(short) error = %v, want ErrDecrypt", err)
+	}
+}
+
+func TestKeyReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	newWrapper := func(id string, value byte) KeyWrapper {
+		t.Helper()
+		wrapper, err := NewAESGCMKeyWrapper(id, bytes.Repeat([]byte{value}, DEKSize))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wrapper
+	}
+	newEncryptor := func(wrapper KeyWrapper, others ...KeyWrapper) *Encryptor {
+		t.Helper()
+		encryptor, err := NewEncryptor(wrapper, others...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encryptor
+	}
+	first, second := newWrapper("first", 1), newWrapper("second", 2)
+	old, err := newEncryptor(first).Encrypt(ctx, []byte("old"), "event", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := newEncryptor(second, first)
+	recent, err := both.Encrypt(ctx, []byte("new"), "event", "agent")
+	if err != nil || recent.KeyID != "second" || both.KeyID() != "second" {
+		t.Fatalf("Encrypt() with the key %q, %v, want the second one", recent.KeyID, err)
+	}
+	for want, encrypted := range map[string]Encrypted{"old": old, "new": recent} {
+		if got, err := both.Decrypt(ctx, encrypted, "event", "agent"); err != nil || string(got) != want {
+			t.Errorf("Decrypt() = %q, %v, want %q", got, err, want)
+		}
+	}
+	if _, err := newEncryptor(second).Decrypt(ctx, old, "event", "agent"); !errors.Is(err, ErrDecrypt) || !strings.Contains(err.Error(), `no key with the ID "first"`) {
+		t.Errorf("Decrypt() without the old key = %v", err)
+	}
+	// Somebody who can write to the database cannot choose another key.
+	old.KeyID = "second"
+	if _, err := both.Decrypt(ctx, old, "event", "agent"); !errors.Is(err, ErrDecrypt) {
+		t.Errorf("Decrypt() with the ID of the other key = %v, want ErrDecrypt", err)
+	}
+	if _, err := NewEncryptor(first, newWrapper("first", 3)); err == nil {
+		t.Error("NewEncryptor() accepts two keys with the same ID")
+	}
+	if _, err := NewEncryptor(first, nil); err == nil {
+		t.Error("NewEncryptor() accepts a missing key")
 	}
 }
 

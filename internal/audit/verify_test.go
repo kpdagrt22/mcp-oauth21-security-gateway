@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/crypto/envelope"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store/memory"
 )
@@ -66,6 +67,28 @@ func TestQuietGatewayHasOneChain(t *testing.T) {
 		t.Errorf("chain ends = %v, want one chain with 5 records", ends)
 	}
 	if summary, problems := verify(t, recorder, nil); summary != (Summary{Records: 5, Chains: 1}) || problems != nil {
+		t.Errorf("Verify() = %+v, %q", summary, problems)
+	}
+}
+
+func TestVerifyCountsRecordsOfOlderKeys(t *testing.T) {
+	t.Parallel()
+	first, st := newTestRecorder(t)
+	record(t, first, 5)
+	wrapper, err := envelope.NewAESGCMKeyWrapper("new-key", bytes.Repeat([]byte{0x42}, envelope.DEKSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encryptor, err := envelope.NewEncryptor(wrapper, mustWrapper(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewRecorder(st, encryptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record(t, second, 3)
+	if summary, problems := verify(t, second, nil); summary != (Summary{Records: 8, Chains: 2, OlderKey: 5}) || problems != nil {
 		t.Errorf("Verify() = %+v, %q", summary, problems)
 	}
 }

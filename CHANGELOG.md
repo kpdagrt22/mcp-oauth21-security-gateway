@@ -6,6 +6,7 @@
 - **A call is in the log if its audit record gets lost.** If the database fails while the MCP server works on a call, the agent gets an error, but the work may be done. The log now has a line about it, with the tool, the agent and `"stored":false`, and `audit -verify -log` reports the record as missing. [What to do then](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#if-the-database-fails). (#71)
 - **Move old audit records out of the database.** `mcp-gateway archive` writes them into a file, still encrypted, and then deletes exactly these from the database. `mcp-gateway audit -archive` reads and checks the file, also without the database. [How it works](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#keep-old-records-somewhere-else). (#48)
 - **See which permissions nobody uses.** `mcp-gateway permissions` lists the tools that each agent may call, how often it did in the last 90 days, and when it did last. It also says if the audit trail does not go back that far. [How to read it](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#unused-permissions). (#52)
+- **Replace the keys while agents work.** `GATEWAY_JWT_OTHER_KEYS` and `GATEWAY_TRACE_OTHER_KEYS` have the keys that the gateway still accepts, or already does. No session ends, and old audit records stay readable. [Step by step](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#replace-the-keys). (#49)
 
 ## 0.4.1
 

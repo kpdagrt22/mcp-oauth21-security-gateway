@@ -58,6 +58,53 @@ func TestNewJWTManagerValidation(t *testing.T) {
 	}
 }
 
+// TestJWTKeyReplacement has a token of each key, and gateways that know one or both.
+func TestJWTKeyReplacement(t *testing.T) {
+	t.Parallel()
+	oldSeed, newSeed := bytes.Repeat([]byte{1}, ed25519.SeedSize), bytes.Repeat([]byte{2}, ed25519.SeedSize)
+	now := time.Now()
+	manager := func(seed []byte, others ...[]byte) *JWTManager {
+		t.Helper()
+		manager, err := NewJWTManager(testIssuer, seed, others...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return manager
+	}
+	sign := func(manager *JWTManager) string {
+		t.Helper()
+		token, err := manager.SignAccessToken(testClaims(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	onlyOld, prepared, switched, onlyNew := manager(oldSeed), manager(oldSeed, newSeed), manager(newSeed, oldSeed), manager(newSeed)
+	oldToken, newToken := sign(onlyOld), sign(onlyNew)
+	if sign(prepared) != oldToken || sign(switched) != newToken {
+		t.Error("a gateway does not sign with its first key")
+	}
+	for _, test := range []struct {
+		name         string
+		manager      *JWTManager
+		oldOK, newOK bool
+	}{
+		{"only the old key", onlyOld, true, false},
+		{"new key accepted", prepared, true, true},
+		{"new key signs", switched, true, true},
+		{"only the new key", onlyNew, false, true},
+	} {
+		for token, want := range map[string]bool{oldToken: test.oldOK, newToken: test.newOK} {
+			if _, err := test.manager.VerifyAccessToken(token, testAudience, now); (err == nil) != want {
+				t.Errorf("%s: token of the old key %t: %v, want accepted %t", test.name, token == oldToken, err, want)
+			}
+		}
+	}
+	if _, err := NewJWTManager(testIssuer, oldSeed, make([]byte, 8)); err == nil {
+		t.Error("NewJWTManager(short other seed) error = nil, want error")
+	}
+}
+
 func TestJWTSignAndVerify(t *testing.T) {
 	t.Parallel()
 	manager := newTestJWTManager(t)

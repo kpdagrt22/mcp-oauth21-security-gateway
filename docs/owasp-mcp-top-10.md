@@ -32,6 +32,7 @@ Each protection below names the test that proves it. A test in CI checks that th
 | Access tokens expire, by default after 15 minutes, and are good for one agent and one server | [`TestAuthenticatorRejectsInvalidTokens`](../internal/policy/middleware_test.go), [`TestLoadDefaults`](../internal/config/config_test.go) |
 | If somebody uses an old refresh token again, the whole session ends | [`TestRefreshTokenReuseRevokesWholeFamily`](../internal/oauth/service_test.go) |
 | One command ends all sessions of an agent at once, including access tokens already issued | [`TestListAndEndSessions`](../internal/store/postgres/sessions_test.go), [`TestEndSessionsCatchesClientsInTheMiddleOfARequest`](../internal/store/postgres/sessions_test.go) |
+| The signing key and the audit key can be replaced while agents work. A stolen signing key is worthless at once | [`TestReplaceKeysWhileGatewaysRun`](../cmd/gateway/keys_test.go) |
 | The MCP server never gets the token of the agent | [`TestMCPToolsCallAllowedRedactsTraceButForwardsOriginal`](../internal/server/mcp_test.go) |
 | Known forms of secrets and personal data are removed from the audit trail before it is encrypted | [`TestRedactorScrubsPIIAndSecrets`](../internal/guardrails/redact_test.go), [`TestMCPToolsCallAllowedRedactsTraceButForwardsOriginal`](../internal/server/mcp_test.go) |
 
