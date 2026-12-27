@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a released binary again from the tag on GitHub, and compares it with the one in
 # the archive. They have to be the same, byte for byte. Needs Git and Go.
-# Usage: scripts/rebuild-release.sh v0.4.1 mcp-gateway_0.4.1_linux_amd64.tar.gz
+# Usage: scripts/rebuild-release.sh v0.5.0 mcp-gateway_0.5.0_linux_amd64.tar.gz
 set -Eeuo pipefail
 
 version="${1:?usage: scripts/rebuild-release.sh <version> <archive>}"
