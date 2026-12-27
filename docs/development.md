@@ -176,7 +176,7 @@ The `speed` job runs the [load test](performance.md) and fails if a call takes m
 
 The `chart` job runs `scripts/test-chart.sh`, which installs the Helm chart in a kind cluster and runs the README demo against it.
 
-[`codeql.yml`](../.github/workflows/codeql.yml) searches the code for security problems, and [`scorecard.yml`](../.github/workflows/scorecard.yml) rates how the repository protects itself. Both write what they find into the Security tab.
+[`codeql.yml`](../.github/workflows/codeql.yml) searches the code for security problems, and [`scorecard.yml`](../.github/workflows/scorecard.yml) rates how the repository protects itself. Both write what they find into the Security tab. [`fuzz.yml`](../.github/workflows/fuzz.yml) runs each fuzz test for 20 seconds, and once a week for 15 minutes.
 
 Local equivalents: `gofmt -s -l .`, `go vet ./...`, `go test -race -cover ./...`, `golangci-lint run ./...`, `govulncheck ./...`, `bash scripts/e2e-demo.sh`, `python3 scripts/test-guide.py`, `python3 scripts/test-upgrade.py`, `docker build -t mcp-gateway:ci-test .`, and the Terraform targets `make tf-fmt tf-validate tf-lint tf-checkov`.
 
@@ -210,6 +210,7 @@ loadtest/                           Compose file of the load test
 migrations/                         Embedded PostgreSQL up/down migrations
 scripts/agent.py                    The agent of the two Python tests
 scripts/e2e-demo.sh                 Automated local end-to-end curl demo
+scripts/fuzz.sh                     Runs each fuzz test for the time that you give it
 scripts/build-release.sh            Builds the archives of a release and the list of their components
 scripts/rebuild-release.sh          Builds a released binary again and compares it
 scripts/test-chart.sh               Installs the Helm chart in a kind cluster and tests it

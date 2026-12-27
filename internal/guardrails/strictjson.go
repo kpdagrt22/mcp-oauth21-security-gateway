@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"unicode/utf8"
 )
 
@@ -62,7 +63,7 @@ func checkKeys(decoder *json.Decoder, envelope bool) error {
 			}
 			key, _ := token.(string)
 			if _, duplicate := seen[key]; duplicate {
-				return errors.New("duplicate object key")
+				return fmt.Errorf("duplicate object key %q", key)
 			}
 			seen[key] = struct{}{}
 			if envelope {

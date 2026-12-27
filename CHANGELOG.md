@@ -19,6 +19,7 @@
 - **Upgrade while agents work, and go back if you have to.** CI now tests this for every change: the last release and the new version run side by side with one database, and sessions, audit records and settings work with both. [What to know before](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/reference.md#upgrade-to-a-new-version). (#54)
 - **No lost requests during an upgrade in Kubernetes.** A pod stopped at once, while the cluster still sent it requests, and some of them failed. This happened with each new policy too. Now a pod waits 5 seconds before it stops. The Helm chart therefore needs Kubernetes 1.30 or newer.
 - **Check what you install.** Each release now has a signed list of its components (SBOM), and a script builds a released binary again and compares it with the published one, byte for byte. [The commands](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/blob/main/docs/check-a-release.md). CodeQL searches each change for security problems. (#56)
+- **A policy with the same key twice is refused.** Until now, only the last one counted, for example of two lists of rules for one tool, and a rule that denies could get lost without a message. The gateway now does not start with such a policy and names the key. **Check yours before the upgrade** if you write it by hand.
 
 ## 0.4.1
 

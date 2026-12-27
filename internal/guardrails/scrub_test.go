@@ -57,6 +57,21 @@ func TestScrubFindsTheSameInParts(t *testing.T) {
 	}
 }
 
+func FuzzScrubFindsTheSame(f *testing.F) {
+	redactor, err := NewRedactor(make([]byte, 32))
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, part := range scrubParts {
+		f.Add(part)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		if got, want := redactor.ScrubString(text), scrubSlowly(text); got != want {
+			t.Fatalf("ScrubString(%q)\n = %q\nwant %q", text, got, want)
+		}
+	})
+}
+
 // TestScrubPatternsKnowTheirCharacters finds a match that has a character which is not in
 // chars, because ScrubString would miss it.
 func TestScrubPatternsKnowTheirCharacters(t *testing.T) {

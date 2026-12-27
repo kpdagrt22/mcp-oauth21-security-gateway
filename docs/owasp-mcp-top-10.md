@@ -50,7 +50,7 @@ Each protection below names the test that proves it. A test in CI checks that th
 | Protection | Test |
 | --- | --- |
 | What the policy does not allow is refused | [`TestAuthorizeExamplePolicy`](../internal/policy/policy_test.go), [`TestMCPToolsCallPolicyDenied`](../internal/server/mcp_test.go) |
-| A rule that denies always wins | [`TestExplicitDenyOverridesAllowRegardlessOfOrder`](../internal/policy/policy_test.go) |
+| A rule that denies always wins | [`TestExplicitDenyOverridesAllowRegardlessOfOrder`](../internal/policy/policy_test.go), and [`FuzzPolicy`](../internal/policy/fuzz_test.go) with random policies |
 | Rules can depend on the arguments, for example an upper limit or only the agent's own tenant | [`TestAuthorizeExamplePolicy`](../internal/policy/policy_test.go), [`TestNumericUpperLimitFailsClosed`](../internal/policy/policy_test.go) |
 | Agents see only the tools that they may call | [`TestMCPToolsListShowsOnlyCallableTools`](../internal/server/mcp_test.go) |
 | A token with more scopes than the policy gives the agent is refused | [`TestAuthenticatorRejectsInvalidTokens`](../internal/policy/middleware_test.go) |

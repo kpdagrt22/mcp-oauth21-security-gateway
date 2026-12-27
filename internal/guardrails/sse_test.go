@@ -54,6 +54,58 @@ func TestReadSSEResponseDoesNotWaitForTheStreamToEnd(t *testing.T) {
 	}
 }
 
+// messagesOf reads a whole event stream, step by step as the HTML standard describes it.
+func messagesOf(stream string) []string {
+	var messages []string
+	lines := strings.Split(strings.ReplaceAll(stream, "\r\n", "\n"), "\n")
+	var data []string
+	for _, line := range lines[:len(lines)-1] { // the last one is not complete
+		if line == "" {
+			if len(data) > 0 {
+				messages = append(messages, strings.Join(data, "\n"))
+			}
+			data = nil
+			continue
+		}
+		field, value, _ := strings.Cut(line, ":") // a comment has the field ""
+		if field == "data" {
+			data = append(data, strings.TrimPrefix(value, " "))
+		}
+	}
+	return messages
+}
+
+func FuzzReadSSEResponse(f *testing.F) {
+	const response = `{"jsonrpc":"2.0","id":7,"result":{}}`
+	f.Add("event: message\ndata: " + response + "\n\n")
+	f.Add(": ping\r\n\r\nid: 1\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\ndata: " + response + "\r\n\r\n")
+	f.Add("data:{\"id\":7,\ndata\ndata: \"result\":{}}\n\ndata: x\n\n")
+	f.Add("data: " + strings.Repeat(" ", 300) + response + "\n\n")
+	f.Fuzz(func(t *testing.T, stream string) {
+		if strings.HasPrefix(stream, "\ufeff") || strings.Contains(strings.ReplaceAll(stream, "\r\n", ""), "\r") {
+			t.Skip("The standard allows it, but no known MCP server sends it, and the gateway does not read it.")
+		}
+		const limit = 256
+		id := json.RawMessage("7")
+		want, found := "", false
+		for _, message := range messagesOf(stream) {
+			if isResponseTo([]byte(message), id) {
+				want, found = message, true
+				break
+			}
+		}
+		got, err := ReadSSEResponse(strings.NewReader(stream), id, limit)
+		switch {
+		case err == nil && (!found || string(got) != want):
+			t.Fatalf("got %q, want %q", got, want)
+		case err != nil && found && len(stream) <= limit:
+			t.Fatalf("got the error %v, want %q", err, want)
+		case len(got) > limit:
+			t.Fatalf("got %d bytes, the limit is %d", len(got), limit)
+		}
+	})
+}
+
 func TestIsRPCError(t *testing.T) {
 	t.Parallel()
 

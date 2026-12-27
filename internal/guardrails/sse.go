@@ -59,7 +59,7 @@ func ReadSSEResponse(stream io.Reader, requestID json.RawMessage, maxBytes int64
 			}
 			continue
 		}
-		if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+		if field, value, _ := bytes.Cut(line, []byte(":")); string(field) == "data" {
 			data = append(data, bytes.TrimPrefix(value, []byte(" ")))
 		}
 	}

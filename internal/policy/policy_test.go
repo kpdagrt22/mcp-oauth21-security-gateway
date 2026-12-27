@@ -130,6 +130,10 @@ func TestLoadRejectsInvalidPolicies(t *testing.T) {
 	if _, err := Load([]byte(`{"version":"1.0"`)); err == nil {
 		t.Fatal("Load(malformed JSON) error = nil, want error")
 	}
+	twice := strings.Replace(string(encodePolicy(t, decodeExample(t))), `"rules":[`, `"rules":[{"id":"first","effect":"deny"}],"rules":[`, 1)
+	if _, err := Load([]byte(twice)); err == nil || !strings.Contains(err.Error(), `duplicate object key "rules"`) {
+		t.Fatalf("Load(two lists of rules) error = %v, want one about the duplicate key", err)
+	}
 	if _, err := LoadFile(""); err == nil {
 		t.Fatal("LoadFile(empty path) error = nil, want error")
 	}

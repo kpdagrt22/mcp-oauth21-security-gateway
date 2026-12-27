@@ -14,11 +14,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/guardrails"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/schemas"
 )
@@ -125,24 +127,36 @@ func LoadFile(path string) (*Policy, error) {
 	return Load(data)
 }
 
+var policySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemas.PolicySchema))
+	if err != nil {
+		return nil, fmt.Errorf("policy: parse embedded schema: %w", err)
+	}
+	compiler := jsonschema.NewCompiler()
+	const resource = "mcp-tool-policy.schema.json"
+	if err := compiler.AddResource(resource, document); err != nil {
+		return nil, fmt.Errorf("policy: load schema resource: %w", err)
+	}
+	schema, err := compiler.Compile(resource)
+	if err != nil {
+		return nil, fmt.Errorf("policy: compile schema: %w", err)
+	}
+	return schema, nil
+})
+
 // Load schema-validates and compiles policy JSON.
 func Load(data []byte) (*Policy, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, errors.New("policy: empty document")
 	}
+	// Of two equal keys, only the last one would count, for example of two lists of rules.
+	if _, err := guardrails.DecodeUnambiguousJSON(data); err != nil {
+		return nil, fmt.Errorf("policy: parse document: %w", err)
+	}
 
-	schemaDoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemas.PolicySchema))
+	schema, err := policySchema()
 	if err != nil {
-		return nil, fmt.Errorf("policy: parse embedded schema: %w", err)
-	}
-	compiler := jsonschema.NewCompiler()
-	const schemaResource = "mcp-tool-policy.schema.json"
-	if err := compiler.AddResource(schemaResource, schemaDoc); err != nil {
-		return nil, fmt.Errorf("policy: load schema resource: %w", err)
-	}
-	schema, err := compiler.Compile(schemaResource)
-	if err != nil {
-		return nil, fmt.Errorf("policy: compile schema: %w", err)
+		return nil, err
 	}
 	policyDoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
