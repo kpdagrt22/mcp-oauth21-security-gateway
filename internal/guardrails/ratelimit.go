@@ -14,6 +14,9 @@ const (
 	sharedCountTimeout = 250 * time.Millisecond
 	// After a failure, the calls in this time do not even ask for it.
 	sharedCountPause = 5 * time.Second
+	// So many calls ask for the count of the same bucket at once. They wait for each other
+	// in the database anyway, and other calls need its connections too.
+	sharedCountsAtOnce = 4
 )
 
 // Limiter limits the calls of each key. A key has a bucket: each call pours the same
@@ -24,8 +27,9 @@ type Limiter struct {
 	logger *slog.Logger
 
 	mu         sync.Mutex
-	emptyAt    map[string]time.Time // when the bucket of a key would be empty
-	pauseUntil time.Time            // nobody asks for the shared count before
+	emptyAt    map[string]time.Time     // when the bucket of a key would be empty
+	turns      map[string]chan struct{} // has a value for each call that asks for a bucket
+	pauseUntil time.Time                // nobody asks for the shared count before
 }
 
 // SharedCounter has the buckets of all gateways together.
@@ -38,7 +42,7 @@ type SharedCounter interface {
 // NewLimiter creates a limiter. Without a shared counter, it counts only the calls of
 // this gateway.
 func NewLimiter(shared SharedCounter, logger *slog.Logger) *Limiter {
-	return &Limiter{shared: shared, logger: logger, emptyAt: make(map[string]time.Time)}
+	return &Limiter{shared: shared, logger: logger, emptyAt: make(map[string]time.Time), turns: make(map[string]chan struct{})}
 }
 
 // Allow counts a call if the limit allows it. Otherwise, it returns how long to wait, in
@@ -62,35 +66,60 @@ func (l *Limiter) Allow(ctx context.Context, key string, requests, windowSeconds
 }
 
 func (l *Limiter) count(ctx context.Context, bucket string, perCall, window time.Duration) (allowed bool, level time.Duration) {
-	now := time.Now()
-	l.mu.Lock()
-	level = l.level(bucket, now)
-	if level+perCall > window {
-		// This gateway already knows that the bucket is full.
-		l.mu.Unlock()
-		return false, level
+	if allowed, level, done := l.countHere(bucket, perCall, window); done {
+		return allowed, level
 	}
-	if l.shared == nil || now.Before(l.pauseUntil) {
-		defer l.mu.Unlock()
-		l.emptyAt[bucket] = now.Add(level + perCall)
-		return true, level + perCall
-	}
-	l.mu.Unlock()
-
 	// Not the end of the request: an agent could close the connection to get the pause.
 	countCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedCountTimeout)
 	defer cancel()
-	allowed, level, err := l.shared.CountCall(countCtx, bucket, perCall, window)
-	if err != nil {
-		l.pause(ctx, err)
-		return l.count(ctx, bucket, perCall, window)
+	l.mu.Lock()
+	turns := l.turns[bucket]
+	if turns == nil {
+		turns = make(chan struct{}, sharedCountsAtOnce)
+		l.turns[bucket] = turns
 	}
+	l.mu.Unlock()
+
+	var err error
+	select {
+	case turns <- struct{}{}:
+		defer func() { <-turns }()
+		// The calls before this one may have filled the bucket.
+		if allowed, level, done := l.countHere(bucket, perCall, window); done {
+			return allowed, level
+		}
+		now := time.Now()
+		if allowed, level, err = l.shared.CountCall(countCtx, bucket, perCall, window); err == nil {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if known := l.level(bucket, now); level > known {
+				l.emptyAt[bucket] = now.Add(level)
+			}
+			return allowed, level
+		}
+	case <-countCtx.Done():
+		err = countCtx.Err()
+	}
+	l.pause(ctx, err)
+	allowed, level, _ = l.countHere(bucket, perCall, window)
+	return allowed, level
+}
+
+// countHere decides without the shared count, if this gateway already knows that the
+// bucket is full, or if there is no shared count now.
+func (l *Limiter) countHere(bucket string, perCall, window time.Duration) (allowed bool, level time.Duration, done bool) {
+	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if known := l.level(bucket, now); level > known {
-		l.emptyAt[bucket] = now.Add(level)
+	level = l.level(bucket, now)
+	if level+perCall > window {
+		return false, level, true
 	}
-	return allowed, level
+	if l.shared == nil || now.Before(l.pauseUntil) {
+		l.emptyAt[bucket] = now.Add(level + perCall)
+		return true, level + perCall, true
+	}
+	return false, level, false
 }
 
 // level needs the lock.
@@ -99,9 +128,14 @@ func (l *Limiter) level(bucket string, now time.Time) time.Duration {
 }
 
 func (l *Limiter) pause(ctx context.Context, cause error) {
+	now := time.Now()
 	l.mu.Lock()
-	l.pauseUntil = time.Now().Add(sharedCountPause)
+	known := now.Before(l.pauseUntil)
+	l.pauseUntil = now.Add(sharedCountPause)
 	l.mu.Unlock()
+	if known {
+		return // other calls have failed at the same time
+	}
 	l.logger.WarnContext(ctx, "the database does not count the calls for the rate limits, so each gateway counts only its own for now", "error", cause)
 }
 

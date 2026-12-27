@@ -174,6 +174,88 @@ func TestLimiterWithoutDatabase(t *testing.T) {
 	}
 }
 
+// busyCounter can only do one thing after the other, like a row in the database.
+type busyCounter struct {
+	slowCounter
+	row chan struct{} // a mutex would stop the clock of synctest
+
+	mu          sync.Mutex
+	asking, max int
+}
+
+func newBusyCounter(delay time.Duration) *busyCounter {
+	return &busyCounter{slowCounter: slowCounter{delay: delay}, row: make(chan struct{}, 1)}
+}
+
+func (c *busyCounter) CountCall(ctx context.Context, bucket string, perCall, window time.Duration) (bool, time.Duration, error) {
+	c.mu.Lock()
+	c.asking++
+	c.max = max(c.max, c.asking)
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.asking--
+		c.mu.Unlock()
+	}()
+	select {
+	case c.row <- struct{}{}:
+		defer func() { <-c.row }()
+		return c.slowCounter.CountCall(ctx, bucket, perCall, window)
+	case <-ctx.Done():
+		return false, 0, ctx.Err()
+	}
+}
+
+// An agent must not get out of the shared count by making many calls at once.
+func TestLimiterBurstWithSharedCount(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		counter := newBusyCounter(5 * time.Millisecond)
+		limiter := NewLimiter(counter, slog.New(slog.NewTextHandler(&log, nil)))
+		var allowed atomic.Int64
+		var group sync.WaitGroup
+		for range 1000 {
+			group.Go(func() {
+				if ok, _ := limiter.Allow(t.Context(), "key", 30, 3600); ok {
+					allowed.Add(1)
+				}
+			})
+		}
+		group.Wait()
+		if allowed.Load() != 30 || log.Len() > 0 {
+			t.Errorf("%d calls, want 30; log = %s", allowed.Load(), log.String())
+		}
+		// The ones that ask together do not know yet that the bucket is full.
+		if counter.asked >= 30+sharedCountsAtOnce || counter.max != sharedCountsAtOnce {
+			t.Errorf("asked %d times, %d at once", counter.asked, counter.max)
+		}
+	})
+}
+
+// One failure is one line in the log, and not one for each call.
+func TestLimiterBurstWithoutDatabase(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		limiter := NewLimiter(newBusyCounter(time.Minute), slog.New(slog.NewTextHandler(&log, nil)))
+		var allowed atomic.Int64
+		var group sync.WaitGroup
+		start := time.Now()
+		for range 100 {
+			group.Go(func() {
+				if ok, _ := limiter.Allow(t.Context(), "key", 30, 3600); ok {
+					allowed.Add(1)
+				}
+			})
+		}
+		group.Wait()
+		if allowed.Load() != 30 || time.Since(start) > sharedCountTimeout || strings.Count(log.String(), "\n") != 1 {
+			t.Errorf("%d calls after %s, want 30; log = %s", allowed.Load(), time.Since(start), log.String())
+		}
+	})
+}
+
 // An agent must not get out of the shared count by closing the connection.
 func TestLimiterCountsCallsOfAgentsThatHaveGone(t *testing.T) {
 	t.Parallel()
