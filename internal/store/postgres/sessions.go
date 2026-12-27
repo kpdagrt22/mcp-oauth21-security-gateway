@@ -97,7 +97,8 @@ func cancelApprovals(ctx context.Context, db querier, filter store.SessionFilter
 func querySessions(ctx context.Context, db querier, where, having string, args []any) ([]store.Session, error) {
 	rows, err := db.Query(ctx, `
 		SELECT family_id, agent_id, client_id, audience, COALESCE(max(approved_by), ''),
-		       COALESCE(min(approved_at), min(created_at)) AS since, max(created_at), max(expires_at)
+		       COALESCE(min(approved_at), min(created_at)) AS since, max(created_at), max(expires_at),
+		       bool_or(person_hash IS NOT NULL)
 		FROM oauth_refresh_tokens `+where+`
 		GROUP BY family_id, agent_id, client_id, audience
 		HAVING `+having+`
@@ -108,7 +109,7 @@ func querySessions(ctx context.Context, db querier, where, having string, args [
 	sessions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.Session, error) {
 		var session store.Session
 		err := row.Scan(&session.ID, &session.AgentID, &session.ClientID, &session.Audience, &session.ApprovedBy,
-			&session.Since, &session.LastRefresh, &session.ExpiresAt)
+			&session.Since, &session.LastRefresh, &session.ExpiresAt, &session.CompanyAccess)
 		return session, err
 	})
 	return sessions, mapStoreError(err)

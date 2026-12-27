@@ -44,6 +44,14 @@ type OAuthStore interface {
 	RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, expiresAt, now time.Time) (RefreshToken, error)
 	RevokeTokenFamily(ctx context.Context, familyID string, now time.Time) error
 	IsTokenFamilyActive(ctx context.Context, familyID string, now time.Time) (bool, error)
+
+	// SaveCompanySession starts a session that has no refresh token to give out. If the
+	// person already has one with the same client, agent and MCP server, and nobody
+	// ended it, that one continues instead. It returns the ID of the session.
+	SaveCompanySession(ctx context.Context, session RefreshToken) (string, error)
+	// UseOnce reports whether this is the first use of a signed statement. After
+	// expiresAt, the store forgets it.
+	UseOnce(ctx context.Context, statementHash []byte, expiresAt, now time.Time) (bool, error)
 }
 
 // AuditStore stores append-only encrypted audit records.
@@ -126,19 +134,26 @@ type RefreshToken struct {
 	// The approval that started the session, empty before version 0.3.0
 	ApprovedBy string
 	ApprovedAt time.Time
+	// PersonHash is only set in sessions that the company's identity provider allowed,
+	// without an approval. Nobody knows a token that fits TokenHash then.
+	PersonHash []byte
 }
 
 // Session is what an agent has from an approval until the last refresh token
 // expires or somebody ends it. All its refresh tokens have the same family ID.
+// Without an approval, it lasts as long as the last access token.
 type Session struct {
-	ID          string
-	AgentID     string
-	ClientID    string
-	Audience    string // the address of the MCP server
-	ApprovedBy  string // empty before version 0.3.0
-	Since       time.Time
-	LastRefresh time.Time
-	ExpiresAt   time.Time
+	ID         string
+	AgentID    string
+	ClientID   string
+	Audience   string // the address of the MCP server
+	ApprovedBy string // empty before version 0.3.0
+	// CompanyAccess means that nobody approved it. ApprovedBy is then the person that the
+	// identity provider named, and their client can start the next session by itself.
+	CompanyAccess bool
+	Since         time.Time
+	LastRefresh   time.Time
+	ExpiresAt     time.Time
 }
 
 // SessionFilter selects sessions. An empty field matches every session.

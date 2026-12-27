@@ -146,25 +146,31 @@ func authorizeRequest(form url.Values) AuthorizeRequest {
 	}
 }
 
-// HandleToken processes authorization_code and refresh_token grants.
+// HandleToken processes all grants.
 func (h *Handler) HandleToken(w http.ResponseWriter, r *http.Request) {
 	form, err := parseOAuthForm(w, r)
 	if err != nil {
 		problem.WriteOAuth(w, http.StatusBadRequest, "invalid_request", "malformed token request")
 		return
 	}
+	client, err := clientCredentials(r, form)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
 	response, err := h.svc.Token(r.Context(), TokenRequest{
 		GrantType:    form.Get("grant_type"),
 		Code:         form.Get("code"),
 		RedirectURI:  form.Get("redirect_uri"),
-		ClientID:     form.Get("client_id"),
+		Client:       client,
+		Assertion:    form.Get("assertion"),
 		CodeVerifier: form.Get("code_verifier"),
 		Resource:     form.Get("resource"),
 		RefreshToken: form.Get("refresh_token"),
 		Scope:        form.Get("scope"),
 	})
 	if err != nil {
-		h.writeError(w, err)
+		h.writeClientError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -175,11 +181,13 @@ func (h *Handler) HandleToken(w http.ResponseWriter, r *http.Request) {
 	// Encode the OAuth token response fields explicitly; access_token is a
 	// protocol response value, not a leaked credential.
 	payload := map[string]any{
-		"access_token":  response.AccessToken,
-		"token_type":    response.TokenType,
-		"expires_in":    response.ExpiresIn,
-		"refresh_token": response.RefreshToken,
-		"scope":         response.Scope,
+		"access_token": response.AccessToken,
+		"token_type":   response.TokenType,
+		"expires_in":   response.ExpiresIn,
+		"scope":        response.Scope,
+	}
+	if response.RefreshToken != "" {
+		payload["refresh_token"] = response.RefreshToken
 	}
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		return
@@ -193,12 +201,27 @@ func (h *Handler) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 		problem.WriteOAuth(w, http.StatusBadRequest, "invalid_request", "malformed revocation request")
 		return
 	}
-	if err := h.svc.Revoke(r.Context(), form.Get("token"), form.Get("client_id")); err != nil {
-		h.writeError(w, err)
+	client, err := clientCredentials(r, form)
+	if err == nil {
+		err = h.svc.Revoke(r.Context(), form.Get("token"), client)
+	}
+	if err != nil {
+		h.writeClientError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+}
+
+// writeClientError is for the endpoints where a client has to prove who it is.
+func (h *Handler) writeClientError(w http.ResponseWriter, err error) {
+	var oauthErr *OAuthError
+	if errors.As(err, &oauthErr) && oauthErr.Code == "invalid_client" {
+		w.Header().Set("WWW-Authenticate", `Basic realm="mcp-gateway"`)
+		problem.WriteOAuth(w, http.StatusUnauthorized, oauthErr.Code, oauthErr.Description)
+		return
+	}
+	h.writeError(w, err)
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, err error) {

@@ -428,7 +428,7 @@ func TestAuthorizationCodeExchangeFailures(t *testing.T) {
 		},
 		{
 			name:     "client mismatch",
-			mutate:   func(_ *testEnv, req *TokenRequest) { req.ClientID = "other-client" },
+			mutate:   func(_ *testEnv, req *TokenRequest) { req.Client.ID = "other-client" },
 			wantCode: "invalid_grant",
 		},
 		{
@@ -532,7 +532,7 @@ func TestRefreshRotationAndScopeNarrowing(t *testing.T) {
 	rotated, err := env.svc.Token(context.Background(), TokenRequest{
 		GrantType:    "refresh_token",
 		RefreshToken: initial.RefreshToken,
-		ClientID:     testClientID,
+		Client:       ClientCredentials{ID: testClientID},
 		Scope:        "mcp:tools:read",
 	})
 	if err != nil {
@@ -594,7 +594,7 @@ func TestRefreshFailures(t *testing.T) {
 		},
 		{
 			name:     "client mismatch",
-			mutate:   func(_ *testEnv, req *TokenRequest) { req.ClientID = "other-client" },
+			mutate:   func(_ *testEnv, req *TokenRequest) { req.Client.ID = "other-client" },
 			wantCode: "invalid_grant",
 		},
 		{
@@ -710,7 +710,7 @@ func TestRefreshTokenReuseRevokesWholeFamily(t *testing.T) {
 		if verifyErr != nil {
 			t.Fatalf("VerifyAccessToken() error = %v", verifyErr)
 		}
-		if err := subEnv.svc.Revoke(context.Background(), tokens.RefreshToken, testClientID); err != nil {
+		if err := subEnv.svc.Revoke(context.Background(), tokens.RefreshToken, ClientCredentials{ID: testClientID}); err != nil {
 			t.Fatalf("Revoke() error = %v", err)
 		}
 		_, refreshErr := subEnv.svc.Token(context.Background(), refreshRequest(tokens.RefreshToken))
@@ -748,15 +748,15 @@ func TestRevokeBehavior(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t)
 
-	if err := env.svc.Revoke(ctx, "", testClientID); err == nil {
+	if err := env.svc.Revoke(ctx, "", ClientCredentials{ID: testClientID}); err == nil {
 		t.Fatal("Revoke(empty token) error = nil, want OAuthError")
 	} else {
 		requireOAuthError(t, err, "invalid_request")
 	}
-	if err := env.svc.Revoke(ctx, "token", ""); err == nil {
+	if err := env.svc.Revoke(ctx, "token", ClientCredentials{ID: ""}); err == nil {
 		t.Fatal("Revoke(empty client) error = nil, want OAuthError")
 	}
-	if err := env.svc.Revoke(ctx, "unknown-token", testClientID); err != nil {
+	if err := env.svc.Revoke(ctx, "unknown-token", ClientCredentials{ID: testClientID}); err != nil {
 		t.Fatalf("Revoke(unknown token) error = %v, want nil", err)
 	}
 
@@ -765,14 +765,14 @@ func TestRevokeBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyAccessToken() error = %v", err)
 	}
-	if err := env.svc.Revoke(ctx, tokens.RefreshToken, "wrong-client"); err != nil {
+	if err := env.svc.Revoke(ctx, tokens.RefreshToken, ClientCredentials{ID: "wrong-client"}); err != nil {
 		t.Fatalf("Revoke(wrong client) error = %v", err)
 	}
 	active, _ := env.store.IsTokenFamilyActive(ctx, claims.SessionID, env.now)
 	if !active {
 		t.Fatal("wrong-client revocation changed family state")
 	}
-	if err := env.svc.Revoke(ctx, tokens.RefreshToken, testClientID); err != nil {
+	if err := env.svc.Revoke(ctx, tokens.RefreshToken, ClientCredentials{ID: testClientID}); err != nil {
 		t.Fatalf("Revoke(refresh token) error = %v", err)
 	}
 	active, _ = env.store.IsTokenFamilyActive(ctx, claims.SessionID, env.now)
@@ -788,14 +788,14 @@ func TestRevokeBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyAccessToken(access) error = %v", err)
 	}
-	if err := env.svc.Revoke(ctx, accessTokens.AccessToken, "wrong-client"); err != nil {
+	if err := env.svc.Revoke(ctx, accessTokens.AccessToken, ClientCredentials{ID: "wrong-client"}); err != nil {
 		t.Fatalf("Revoke(access token, wrong client) error = %v", err)
 	}
 	active, _ = env.store.IsTokenFamilyActive(ctx, accessClaims.SessionID, env.now)
 	if !active {
 		t.Fatal("wrong-client access-token revocation changed family state")
 	}
-	if err := env.svc.Revoke(ctx, accessTokens.AccessToken, testClientID); err != nil {
+	if err := env.svc.Revoke(ctx, accessTokens.AccessToken, ClientCredentials{ID: testClientID}); err != nil {
 		t.Fatalf("Revoke(access token) error = %v", err)
 	}
 	active, _ = env.store.IsTokenFamilyActive(ctx, accessClaims.SessionID, env.now)
@@ -805,7 +805,7 @@ func TestRevokeBehavior(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := env.svc.Revoke(canceled, "token", testClientID); err == nil {
+	if err := env.svc.Revoke(canceled, "token", ClientCredentials{ID: testClientID}); err == nil {
 		t.Fatal("Revoke(canceled ctx) error = nil, want internal error")
 	}
 }

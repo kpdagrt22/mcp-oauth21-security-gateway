@@ -234,7 +234,7 @@ func exchangeRequest(code string) TokenRequest {
 		GrantType:    "authorization_code",
 		Code:         code,
 		RedirectURI:  testRedirect,
-		ClientID:     testClientID,
+		Client:       ClientCredentials{ID: testClientID},
 		CodeVerifier: testVerifier,
 		Resource:     testAudience,
 	}
@@ -259,7 +259,7 @@ func refreshRequest(refreshToken string) TokenRequest {
 	return TokenRequest{
 		GrantType:    "refresh_token",
 		RefreshToken: refreshToken,
-		ClientID:     testClientID,
+		Client:       ClientCredentials{ID: testClientID},
 	}
 }
 

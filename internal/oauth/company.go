@@ -304,22 +304,29 @@ func (c *CompanySignIn) identity(idToken *oidc.IDToken, claims map[string]any) (
 	if who.Name == "" {
 		who.Name = who.Subject
 	}
-	switch groups := claims[c.cfg.GroupsClaim].(type) {
-	case string:
-		who.Groups = []string{groups}
-	case []any:
-		for _, group := range groups {
-			if name, ok := group.(string); ok {
-				who.Groups = append(who.Groups, name)
-			}
-		}
-	case nil:
-		// Entra ID leaves the groups out if a person is in more than 200.
-		if names, ok := claims["_claim_names"].(map[string]any); ok && names[c.cfg.GroupsClaim] != nil {
-			return Identity{}, fmt.Errorf("%w: the person is in too many groups for the ID token; send only the groups that are assigned to the application", errCompanyRejected)
-		}
+	who.Groups = claimList(claims[c.cfg.GroupsClaim])
+	// Entra ID leaves the groups out if a person is in more than 200.
+	if names, ok := claims["_claim_names"].(map[string]any); ok && claims[c.cfg.GroupsClaim] == nil && names[c.cfg.GroupsClaim] != nil {
+		return Identity{}, fmt.Errorf("%w: the person is in too many groups for the ID token; send only the groups that are assigned to the application", errCompanyRejected)
 	}
 	return who, nil
+}
+
+// claimList reads a claim that is a text or a list of texts.
+func claimList(claim any) []string {
+	switch values := claim.(type) {
+	case string:
+		return []string{values}
+	case []any:
+		var list []string
+		for _, value := range values {
+			if text, ok := value.(string); ok {
+				list = append(list, text)
+			}
+		}
+		return list
+	}
+	return nil
 }
 
 func (c *CompanySignIn) newTicket(req AuthorizeRequest, who Identity) (string, error) {

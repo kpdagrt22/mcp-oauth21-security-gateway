@@ -208,6 +208,18 @@ func TestLoadOtherKeys(t *testing.T) {
 	}
 }
 
+// TestCompanyAccessNeedsNoApprovers is for companies where nobody approves anything.
+func TestCompanyAccessNeedsNoApprovers(t *testing.T) {
+	t.Parallel()
+	env := productionEnv()
+	delete(env, envApprovers)
+	env[envCompanyAccess] = " {} "
+	got, err := load(mapLookup(env))
+	if err != nil || got.CompanyAccess != "{}" {
+		t.Errorf("load() = %q, %v", got.CompanyAccess, err)
+	}
+}
+
 func TestLoadKMSKey(t *testing.T) {
 	t.Parallel()
 	env := productionEnv()

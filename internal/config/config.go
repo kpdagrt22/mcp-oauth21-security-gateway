@@ -39,6 +39,7 @@ const (
 	envTraceOtherKeys       = "GATEWAY_TRACE_OTHER_KEYS"
 	envApprovers            = "GATEWAY_APPROVERS"
 	envClients              = "GATEWAY_CLIENTS"
+	envCompanyAccess        = "GATEWAY_COMPANY_ACCESS"
 	envOIDCIssuer           = "GATEWAY_OIDC_ISSUER"
 	envOIDCClientID         = "GATEWAY_OIDC_CLIENT_ID"
 	envOIDCClientSecret     = "GATEWAY_OIDC_CLIENT_SECRET" //nolint:gosec // The name of a variable, not a secret.
@@ -105,6 +106,7 @@ type Config struct {
 	TraceOtherKeys  []TraceKey
 	Approvers       string
 	Clients         string
+	CompanyAccess   string
 	OIDC            OIDCConfig
 	TraceKeyID      string
 	UpstreamMCPURL  string
@@ -198,6 +200,7 @@ func load(lookup lookupFunc) (Config, error) {
 	setString(envTraceKMSKey, &cfg.TraceKMSKey)
 	setString(envApprovers, &cfg.Approvers)
 	setString(envClients, &cfg.Clients)
+	setString(envCompanyAccess, &cfg.CompanyAccess)
 	setString(envOIDCIssuer, &cfg.OIDC.Issuer)
 	setString(envOIDCClientID, &cfg.OIDC.ClientID)
 	setString(envOIDCClientSecret, &cfg.OIDC.ClientSecret)
@@ -436,8 +439,8 @@ func (c Config) Validate() error {
 		if c.TraceKEK == "" && c.TraceKMSKey == "" {
 			errs = append(errs, fmt.Errorf("%s or %s is required in %s", envTraceKEK, envTraceKMSKey, c.Environment))
 		}
-		if c.Approvers == "" {
-			errs = append(errs, fmt.Errorf("%s is required in %s", envApprovers, c.Environment))
+		if c.Approvers == "" && c.CompanyAccess == "" {
+			errs = append(errs, fmt.Errorf("%s or %s is required in %s", envApprovers, envCompanyAccess, c.Environment))
 		}
 		if c.UpstreamMCPURL == "" && c.ServersPath == "" {
 			errs = append(errs, fmt.Errorf("%s or %s is required in %s", envUpstreamMCPURL, envServersPath, c.Environment))

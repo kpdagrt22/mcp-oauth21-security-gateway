@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -55,11 +56,13 @@ type ListedClients struct {
 }
 
 type listedClient struct {
-	id    string
+	id string
+	// agent is empty if nobody can approve this client, because it is only listed for
+	// company access.
 	agent string
 
-	mu      sync.Mutex
-	good    *clientDescription
+	mu      sync.Mutex // for loading
+	good    atomic.Pointer[clientDescription]
 	expires time.Time
 	// After a failure, err is returned until retryAt, so that requests to the
 	// open sign-in page cannot turn into many requests to the client's host.
@@ -71,6 +74,9 @@ type listedClient struct {
 type clientDescription struct {
 	name         string
 	redirectURIs []string
+	// keys are only there if the client signs its requests at the token endpoint.
+	keysURL string
+	keys    *remoteKeys
 }
 
 // ParseListedClients reads a JSON array of clients. An empty string yields an
@@ -118,6 +124,19 @@ func ParseListedClients(raw string, logger *slog.Logger) (*ListedClients, error)
 	return clients, nil
 }
 
+// Include adds clients that have no agent of their own.
+func (c *ListedClients) Include(clientIDs []string) error {
+	for _, clientID := range clientIDs {
+		if err := validateClientAddress(clientID); err != nil {
+			return fmt.Errorf("oauth: client %q: client_id %w", clientID, err)
+		}
+		if c.byID[clientID] == nil {
+			c.byID[clientID] = &listedClient{id: clientID}
+		}
+	}
+	return nil
+}
+
 // validateClientAddress applies the rules for the address of a Client ID
 // Metadata Document.
 func validateClientAddress(raw string) error {
@@ -147,7 +166,9 @@ func (c *ListedClients) Agents() []string {
 	}
 	var agents []string
 	for _, client := range c.byID {
-		agents = append(agents, client.agent)
+		if client.agent != "" {
+			agents = append(agents, client.agent)
+		}
 	}
 	slices.Sort(agents)
 	return slices.Compact(agents)
@@ -163,7 +184,7 @@ func (c *ListedClients) Check(ctx context.Context) {
 	for _, client := range c.byID {
 		wg.Go(func() {
 			if description, err := c.describe(ctx, client); err == nil {
-				c.logger.InfoContext(ctx, "listed client is ready", "client_id", client.id, "name", description.name, "agent_id", client.agent)
+				c.logger.InfoContext(ctx, "listed client is ready", "client_id", client.id, "name", description.name, "agent_id", client.agent, "signs_requests", description.keys != nil)
 			}
 		})
 	}
@@ -189,8 +210,9 @@ func (c *ListedClients) describe(ctx context.Context, client *listedClient) (cli
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	now := c.now()
-	if client.good != nil && now.Before(client.expires) {
-		return *client.good, nil
+	good := client.good.Load()
+	if good != nil && now.Before(client.expires) {
+		return *good, nil
 	}
 	if !now.Before(client.retryAt) {
 		// Others wait for the result too, so it must not depend on whether this
@@ -198,17 +220,22 @@ func (c *ListedClients) describe(ctx context.Context, client *listedClient) (cli
 		description, age, err := c.load(context.WithoutCancel(ctx), client.id)
 		client.err = err
 		if err == nil {
-			client.good, client.expires, client.retryAt = &description, now.Add(age), time.Time{}
+			if good != nil && good.keysURL == description.keysURL {
+				description.keys = good.keys
+			}
+			client.good.Store(&description)
+			client.expires, client.retryAt = now.Add(age), time.Time{}
 			return description, nil
 		}
 		client.retryAt = c.now().Add(clientDocumentRetry)
 		if !errors.Is(err, errClientUnreachable) {
-			client.good = nil
+			good = nil
+			client.good.Store(nil)
 		}
-		c.logger.WarnContext(ctx, "listed client cannot be loaded", "client_id", client.id, "error", err, "using_last_good", client.good != nil)
+		c.logger.WarnContext(ctx, "listed client cannot be loaded", "client_id", client.id, "error", err, "using_last_good", good != nil)
 	}
-	if client.good != nil {
-		return *client.good, nil
+	if good != nil {
+		return *good, nil
 	}
 	return clientDescription{}, client.err
 }
@@ -245,6 +272,11 @@ func (c *ListedClients) load(ctx context.Context, address string) (clientDescrip
 	if err != nil {
 		return clientDescription{}, 0, fmt.Errorf("%w: %w", errClientDocument, err)
 	}
+	if description.keysURL != "" {
+		description.keys = &remoteKeys{http: c.http, now: c.now, address: func(context.Context) (string, error) {
+			return description.keysURL, nil
+		}}
+	}
 	return description, documentAge(resp.Header.Get("Cache-Control")), nil
 }
 
@@ -254,6 +286,7 @@ func parseClientDocument(address string, body []byte) (clientDescription, error)
 		Name          string   `json:"client_name"`
 		RedirectURIs  []string `json:"redirect_uris"`
 		AuthMethod    string   `json:"token_endpoint_auth_method"`
+		KeysURL       string   `json:"jwks_uri"`
 		GrantTypes    []string `json:"grant_types"`
 		ResponseTypes []string `json:"response_types"`
 	}
@@ -263,8 +296,15 @@ func parseClientDocument(address string, body []byte) (clientDescription, error)
 	if document.ClientID != address {
 		return clientDescription{}, fmt.Errorf("its client_id is %q, not its own address", document.ClientID)
 	}
-	if document.AuthMethod != "" && document.AuthMethod != "none" {
-		return clientDescription{}, fmt.Errorf("it wants to sign in with %q, but the gateway only supports clients without a secret", document.AuthMethod)
+	switch document.AuthMethod {
+	case "", "none":
+		document.KeysURL = ""
+	case "private_key_jwt":
+		if !strings.HasPrefix(document.KeysURL, "https://") {
+			return clientDescription{}, errors.New("it signs its requests, but has no https address in jwks_uri")
+		}
+	default:
+		return clientDescription{}, fmt.Errorf("it wants to sign in with %q, but the gateway only supports none and private_key_jwt here", document.AuthMethod)
 	}
 	if len(document.GrantTypes) > 0 && !slices.Contains(document.GrantTypes, "authorization_code") ||
 		len(document.ResponseTypes) > 0 && !slices.Contains(document.ResponseTypes, "code") {
@@ -279,7 +319,7 @@ func parseClientDocument(address string, body []byte) (clientDescription, error)
 	if len(redirectURIs) == 0 {
 		return clientDescription{}, errors.New("it has no redirect URI that is safe to use")
 	}
-	return clientDescription{name: clientName(document.Name, address), redirectURIs: redirectURIs}, nil
+	return clientDescription{name: clientName(document.Name, address), redirectURIs: redirectURIs, keysURL: document.KeysURL}, nil
 }
 
 // clientName removes characters that could make the approval page say something

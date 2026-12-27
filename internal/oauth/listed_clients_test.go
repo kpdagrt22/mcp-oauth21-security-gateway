@@ -97,7 +97,7 @@ func TestListedClientConnectsWithoutRow(t *testing.T) {
 		t.Errorf("prompt = %+v", prompt)
 	}
 	exchange := exchangeRequest(mustAuthorize(t, env, req).Code)
-	exchange.ClientID, exchange.RedirectURI = req.ClientID, req.RedirectURI
+	exchange.Client.ID, exchange.RedirectURI = req.ClientID, req.RedirectURI
 	issued, err := env.svc.Token(ctx, exchange)
 	if err != nil {
 		t.Fatalf("Token() error = %v", err)
@@ -106,7 +106,7 @@ func TestListedClientConnectsWithoutRow(t *testing.T) {
 	if err != nil || claims.AgentID != testAgentID || claims.ClientID != host.id {
 		t.Errorf("claims = %+v, error = %v", claims, err)
 	}
-	refresh := TokenRequest{GrantType: "refresh_token", RefreshToken: issued.RefreshToken, ClientID: host.id}
+	refresh := TokenRequest{GrantType: "refresh_token", RefreshToken: issued.RefreshToken, Client: ClientCredentials{ID: host.id}}
 	issued, err = env.svc.Token(ctx, refresh)
 	if err != nil {
 		t.Fatalf("refresh error = %v", err)

@@ -7,13 +7,16 @@ import (
 )
 
 // Problem is an RFC 9457 Problem Details payload. Error is an optional OAuth
-// error-code extension; additional extension members are allowed by the schema.
+// error-code extension, and ErrorDescription is the detail under the name that OAuth
+// clients look for. Additional extension members are allowed by the schema.
 type Problem struct {
 	Type   string `json:"type"`
 	Title  string `json:"title"`
 	Status int    `json:"status"`
 	Detail string `json:"detail,omitempty"`
 	Error  string `json:"error,omitempty"`
+
+	ErrorDescription string `json:"error_description,omitempty"`
 }
 
 // New builds a Problem with a gateway URN type derived from code.
@@ -49,5 +52,7 @@ func WriteStatus(w http.ResponseWriter, status int, code, title, detail string) 
 
 // WriteOAuth writes an OAuth error Problem; New already sets the error extension.
 func WriteOAuth(w http.ResponseWriter, status int, code, detail string) {
-	Write(w, New(status, code, "OAuth error", detail))
+	p := New(status, code, "OAuth error", detail)
+	p.ErrorDescription = detail
+	Write(w, p)
 }

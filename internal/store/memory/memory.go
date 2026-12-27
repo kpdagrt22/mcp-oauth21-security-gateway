@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ type Store struct {
 	clients     map[string]store.Client
 	authCodes   map[string]store.AuthCode
 	refresh     map[string]store.RefreshToken
+	used        map[string]time.Time // signed statements and when they expire
 	auditEvents map[string]store.AuditEvent
 }
 
@@ -29,6 +31,7 @@ func New() *Store {
 		clients:     make(map[string]store.Client),
 		authCodes:   make(map[string]store.AuthCode),
 		refresh:     make(map[string]store.RefreshToken),
+		used:        make(map[string]time.Time),
 		auditEvents: make(map[string]store.AuditEvent),
 	}
 }
@@ -256,6 +259,50 @@ func (s *Store) IsTokenFamilyActive(ctx context.Context, familyID string, now ti
 	return false, nil
 }
 
+// SaveCompanySession starts a session, or continues the one that the same person has with
+// the same client, agent and MCP server. A session that somebody ended does not continue.
+func (s *Store) SaveCompanySession(ctx context.Context, session store.RefreshToken) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if len(session.PersonHash) == 0 {
+		return "", errors.New("memory store: person hash is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for key, known := range s.refresh {
+		if known.RevokedAt == nil && bytes.Equal(known.PersonHash, session.PersonHash) &&
+			known.ClientID == session.ClientID && known.AgentID == session.AgentID && known.Audience == session.Audience {
+			known.Scopes = session.Scopes
+			known.CreatedAt = session.CreatedAt
+			known.ApprovedBy = session.ApprovedBy
+			if session.ExpiresAt.After(known.ExpiresAt) {
+				known.ExpiresAt = session.ExpiresAt
+			}
+			s.refresh[key] = cloneRefreshToken(known)
+			return known.FamilyID, nil
+		}
+	}
+	return session.FamilyID, s.addRefreshToken(session)
+}
+
+// UseOnce reports whether this is the first use of a signed statement.
+func (s *Store) UseOnce(ctx context.Context, statementHash []byte, expiresAt, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	maps.DeleteFunc(s.used, func(_ string, expires time.Time) bool { return expires.Before(now) })
+	if _, used := s.used[string(statementHash)]; used {
+		return false, nil
+	}
+	s.used[string(statementHash)] = expiresAt
+	return true, nil
+}
+
 // AppendAuditEvent stores an encrypted audit event.
 func (s *Store) AppendAuditEvent(ctx context.Context, event store.AuditEvent) error {
 	if err := ctx.Err(); err != nil {
@@ -436,6 +483,7 @@ func cloneRefreshToken(token store.RefreshToken) store.RefreshToken {
 	token.TokenHash = cloneBytes(token.TokenHash)
 	token.Scopes = cloneStrings(token.Scopes)
 	token.ReplacedByHash = cloneBytes(token.ReplacedByHash)
+	token.PersonHash = cloneBytes(token.PersonHash)
 	if token.RevokedAt != nil {
 		revoked := *token.RevokedAt
 		token.RevokedAt = &revoked

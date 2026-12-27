@@ -57,6 +57,7 @@ func main() {
 	}
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	hashPasswordFlag := flag.Bool("hash-password", false, "read a password from standard input, print its bcrypt hash and exit")
+	newClientSecret := flag.Bool("new-client-secret", false, "print a new secret for a client with company access, and its hash for GATEWAY_COMPANY_ACCESS, and exit")
 	var policyPath string
 	var checkPolicy bool
 	flag.Func("check-policy", "validate the specified policy file and exit", func(path string) error {
@@ -81,6 +82,12 @@ func main() {
 		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if *newClientSecret {
+		// It is random, so a fast hash is enough. Passwords of people need bcrypt.
+		secret := rand.Text() + rand.Text()
+		fmt.Printf("secret for the client: %s\nsecrets_sha256:        %x\n", secret, sha256.Sum256([]byte(secret)))
+		return
 	}
 	if checkPolicy {
 		if _, err := policy.LoadFile(policyPath); err != nil {
@@ -196,11 +203,26 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	access, err := resolveCompanyAccess(cfg, mcpServers)
+	if err != nil {
+		return err
+	}
 	clients, err := resolveClients(cfg, mcpServers, logger)
 	if err != nil {
 		return err
 	}
+	if err := clients.Include(access.SigningClients()); err != nil {
+		return fmt.Errorf("load GATEWAY_COMPANY_ACCESS: %w", err)
+	}
 	go clients.Check(ctx)
+	if access != nil {
+		// An early warning. The gateway asks again when it needs the keys.
+		go func() {
+			if err := access.Check(ctx); err != nil && ctx.Err() == nil {
+				logger.Warn("the keys for company access cannot be loaded; nobody gets access this way until they can", "issuer", access.Issuer(), "error", err)
+			}
+		}()
+	}
 	resources := make([]oauth.Resource, 0, len(mcpServers))
 	for _, mcpServer := range mcpServers {
 		resources = append(resources, oauth.Resource{Address: mcpServer.Address, Agents: mcpServer.Policy, TrialMode: mcpServer.TrialMode})
@@ -217,6 +239,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Approvers: approvers,
 		Company:   company,
 		Clients:   clients,
+		Access:    access,
 		Auditor:   auditRecorder,
 		Logger:    logger,
 		Telemetry: telemetry,
@@ -399,7 +422,7 @@ func resolveApprovers(cfg config.Config, mcpServers []server.MCPServer, logger *
 		return nil, fmt.Errorf("load GATEWAY_APPROVERS: %w", err)
 	}
 	approvable := approvers.Agents()
-	if len(approvable) == 0 {
+	if len(approvable) == 0 && cfg.CompanyAccess == "" {
 		logger.Warn("GATEWAY_APPROVERS is empty; nobody can approve an authorization request")
 	}
 	for _, agentID := range approvable {
@@ -421,6 +444,26 @@ func resolveClients(cfg config.Config, mcpServers []server.MCPServer, logger *sl
 		}
 	}
 	return clients, nil
+}
+
+// resolveCompanyAccess returns nil if company access is not configured.
+func resolveCompanyAccess(cfg config.Config, mcpServers []server.MCPServer) (*oauth.CompanyAccess, error) {
+	access, err := oauth.ParseCompanyAccess(cfg.CompanyAccess)
+	if err != nil {
+		return nil, fmt.Errorf("load GATEWAY_COMPANY_ACCESS: %w", err)
+	}
+	for _, agentID := range access.Agents() {
+		if !hasAgent(mcpServers, agentID) {
+			return nil, fmt.Errorf("GATEWAY_COMPANY_ACCESS lists agent %q, which is not in the policy", agentID)
+		}
+	}
+	if access != nil && (cfg.Environment == "staging" || cfg.Environment == "production") {
+		// Whoever can change the traffic could replace the keys, or read a statement.
+		if !strings.HasPrefix(access.Issuer(), "https://") || !strings.HasPrefix(cfg.OAuthIssuer, "https://") {
+			return nil, fmt.Errorf("the issuer in GATEWAY_COMPANY_ACCESS and GATEWAY_OAUTH_ISSUER must use https in %s", cfg.Environment)
+		}
+	}
+	return access, nil
 }
 
 // newCompanySignIn returns nil if the company login is not configured.

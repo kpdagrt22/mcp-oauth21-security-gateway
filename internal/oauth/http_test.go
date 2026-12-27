@@ -47,8 +47,8 @@ func tokenForm(req TokenRequest) url.Values {
 	if req.RedirectURI != "" {
 		values.Set("redirect_uri", req.RedirectURI)
 	}
-	if req.ClientID != "" {
-		values.Set("client_id", req.ClientID)
+	if req.Client.ID != "" {
+		values.Set("client_id", req.Client.ID)
 	}
 	if req.CodeVerifier != "" {
 		values.Set("code_verifier", req.CodeVerifier)
@@ -284,7 +284,7 @@ func TestHandlerTokenAndRevokeFlow(t *testing.T) {
 	cancel()
 	tokenReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokenForm(TokenRequest{
 		GrantType: "authorization_code", Code: "some-code", RedirectURI: testRedirect,
-		ClientID: testClientID, CodeVerifier: testVerifier, Resource: testAudience,
+		Client: ClientCredentials{ID: testClientID}, CodeVerifier: testVerifier, Resource: testAudience,
 	}).Encode())).WithContext(canceledCtx)
 	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec = httptest.NewRecorder()

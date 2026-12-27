@@ -22,8 +22,11 @@ import (
 const sessionsUsage = `Usage: mcp-gateway sessions [options]
 
 Lists the active sessions of agents. With -end, it ends them immediately: their
-next request gets 401, and somebody has to approve the agent again. It needs
-GATEWAY_DATABASE_URL and the settings of the audit key, GATEWAY_TRACE_*.
+next request gets 401, and somebody has to approve the agent again. With company
+access, the client can start a new session until the identity provider or
+GATEWAY_COMPANY_ACCESS no longer allows it.
+
+It needs GATEWAY_DATABASE_URL and the settings of the audit key, GATEWAY_TRACE_*.
 
 Options:
 `
@@ -105,6 +108,10 @@ func sessionsCommand(args []string, stdout, stderr io.Writer) error {
 		if len(canceled) > 0 {
 			_, _ = fmt.Fprintf(stdout, "Canceled approvals that were not used yet: %d\n", len(canceled))
 		}
+		if slices.ContainsFunc(ended, func(session store.Session) bool { return session.CompanyAccess }) {
+			_, _ = fmt.Fprintln(stdout, "People with company access get a new session with the next request of their client. "+
+				"To keep them out, take the access away at the identity provider, or remove it from GATEWAY_COMPANY_ACCESS and restart the gateway.")
+		}
 	}
 	if auditErr != nil {
 		return fmt.Errorf("the sessions have ended, but the audit trail is incomplete: %w", auditErr)
@@ -121,7 +128,7 @@ func printSessions(w io.Writer, sessions []store.Session, asJSON bool) error {
 		for _, session := range sessions {
 			if err := encoder.Encode(map[string]any{
 				"session_id": session.ID, "agent_id": session.AgentID, "client_id": session.ClientID, "resource": session.Audience,
-				"approver": session.ApprovedBy, "since": session.Since.UTC(),
+				"approver": session.ApprovedBy, "company_access": session.CompanyAccess, "since": session.Since.UTC(),
 				"last_refresh": session.LastRefresh.UTC(), "expires_at": session.ExpiresAt.UTC(),
 			}); err != nil {
 				return err
@@ -142,6 +149,9 @@ func printSessions(w io.Writer, sessions []store.Session, asJSON bool) error {
 		approver := printable(session.ApprovedBy)
 		if approver == "" {
 			approver = "(unknown)"
+		}
+		if session.CompanyAccess {
+			approver += " (company access)"
 		}
 		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s", session.ID, session.AgentID, printable(session.ClientID), approver,
 			session.Since.UTC().Format(minutes), session.LastRefresh.UTC().Format(minutes))

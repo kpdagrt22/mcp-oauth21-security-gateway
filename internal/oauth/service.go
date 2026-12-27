@@ -61,7 +61,10 @@ type ServiceDependencies struct {
 	// Company replaces the password sign-in if it is set.
 	Company *CompanySignIn
 	// Clients come before the clients in the store.
-	Clients   *ListedClients
+	Clients *ListedClients
+	// Access is nil if every person needs an approval. Its signing clients must be
+	// among Clients.
+	Access    *CompanyAccess
 	Auditor   Auditor
 	Logger    *slog.Logger
 	Telemetry *observability.Telemetry
@@ -93,6 +96,7 @@ type Service struct {
 	approvers *Approvers
 	company   *CompanySignIn
 	clients   *ListedClients
+	access    *CompanyAccess
 	auditor   Auditor
 	logger    *slog.Logger
 	telemetry *observability.Telemetry
@@ -151,6 +155,7 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 		approvers: deps.Approvers,
 		company:   deps.Company,
 		clients:   deps.Clients,
+		access:    deps.Access,
 		auditor:   deps.Auditor,
 		logger:    logger,
 		telemetry: deps.Telemetry,
@@ -473,6 +478,9 @@ func (s *Service) agentAt(address, agentID string) (subject string, scopes []str
 // itself. Its agent comes from the list, and its scopes from the policy.
 func (s *Service) loadClient(ctx context.Context, clientID, address string) (store.Client, error) {
 	listed, ok := s.clients.find(clientID)
+	if ok && listed.agent == "" {
+		return store.Client{}, oauthError("invalid_client", "nobody can approve this client, it only has company access")
+	}
 	if !ok {
 		client, err := s.store.GetClient(ctx, clientID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -529,12 +537,13 @@ func (s *Service) checkClient(ctx context.Context, clientID, agentID string) err
 	return nil
 }
 
-// TokenRequest holds inputs for authorization_code and refresh_token grants.
+// TokenRequest holds the inputs of all grants.
 type TokenRequest struct {
 	GrantType    string
 	Code         string
 	RedirectURI  string
-	ClientID     string
+	Client       ClientCredentials
+	Assertion    string
 	CodeVerifier string
 	Resource     string
 	RefreshToken string
@@ -546,11 +555,11 @@ type TokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int64  `json:"expires_in"`
-	RefreshToken string `json:"refresh_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope"`
 }
 
-// Token dispatches authorization_code and refresh_token grants.
+// Token authenticates the client and dispatches the grants.
 func (s *Service) Token(ctx context.Context, req TokenRequest) (_ TokenResponse, err error) {
 	ctx, span := s.telemetry.Start(ctx, "oauth.token", trace.SpanKindServer)
 	defer span.End()
@@ -564,25 +573,32 @@ func (s *Service) Token(ctx context.Context, req TokenRequest) (_ TokenResponse,
 			return
 		}
 		switch req.GrantType {
-		case "authorization_code":
+		case "authorization_code", grantTypeCompanyAccess:
 			s.telemetry.OAuthEvent("token_issued")
 		case "refresh_token":
 			s.telemetry.OAuthEvent("refresh_rotated")
 		}
 	}()
 
+	clientID, proven, err := s.authenticateClient(ctx, req.Client)
+	if err != nil {
+		return TokenResponse{}, err
+	}
+	req.Client.ID = clientID
 	switch req.GrantType {
 	case "authorization_code":
 		return s.exchangeAuthorizationCode(ctx, req)
 	case "refresh_token":
 		return s.refresh(ctx, req)
+	case grantTypeCompanyAccess:
+		return s.companyToken(ctx, req, proven)
 	default:
-		return TokenResponse{}, oauthError("unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
+		return TokenResponse{}, oauthError("unsupported_grant_type", "grant_type must be one of grant_types_supported in the metadata")
 	}
 }
 
 func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenRequest) (TokenResponse, error) {
-	if req.Code == "" || req.ClientID == "" || req.RedirectURI == "" || req.CodeVerifier == "" {
+	if req.Code == "" || req.Client.ID == "" || req.RedirectURI == "" || req.CodeVerifier == "" {
 		return TokenResponse{}, oauthError("invalid_request", "code, client_id, redirect_uri, and code_verifier are required")
 	}
 	if !ValidCodeVerifier(req.CodeVerifier) {
@@ -609,7 +625,7 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 	if !code.ExpiresAt.After(now) {
 		return TokenResponse{}, oauthError("invalid_grant", "authorization code has expired")
 	}
-	if code.ClientID != req.ClientID || code.RedirectURI != req.RedirectURI {
+	if code.ClientID != req.Client.ID || code.RedirectURI != req.RedirectURI {
 		return TokenResponse{}, oauthError("invalid_grant", "authorization code binding mismatch")
 	}
 	if req.Resource != "" && req.Resource != code.Audience {
@@ -689,7 +705,7 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 }
 
 func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse, error) {
-	if req.RefreshToken == "" || req.ClientID == "" {
+	if req.RefreshToken == "" || req.Client.ID == "" {
 		return TokenResponse{}, oauthError("invalid_request", "refresh_token and client_id are required")
 	}
 	now := s.now().UTC()
@@ -713,7 +729,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	if !existing.ExpiresAt.After(now) {
 		return TokenResponse{}, oauthError("invalid_grant", "refresh token has expired")
 	}
-	if existing.ClientID != req.ClientID {
+	if existing.ClientID != req.Client.ID {
 		return TokenResponse{}, oauthError("invalid_grant", "refresh token client binding mismatch")
 	}
 	if req.Resource != "" && req.Resource != existing.Audience {
@@ -777,7 +793,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 // Revoke processes a token revocation request. Unknown, already revoked, and
 // mismatched-client tokens return nil after a well-formed request to avoid
 // token-state enumeration.
-func (s *Service) Revoke(ctx context.Context, token, clientID string) (err error) {
+func (s *Service) Revoke(ctx context.Context, token string, client ClientCredentials) (err error) {
 	ctx, span := s.telemetry.Start(ctx, "oauth.revoke", trace.SpanKindServer)
 	defer span.End()
 	revoked := false
@@ -795,6 +811,10 @@ func (s *Service) Revoke(ctx context.Context, token, clientID string) (err error
 		}
 	}()
 
+	clientID, _, err := s.authenticateClient(ctx, client)
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(clientID) == "" {
 		return oauthError("invalid_request", "token and client_id are required")
 	}
@@ -844,6 +864,8 @@ type MetadataResponse struct {
 	GrantTypesSupported               []string `json:"grant_types_supported"`
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+	TokenEndpointAuthAlgsSupported    []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
+	GrantProfilesSupported            []string `json:"authorization_grant_profiles_supported,omitempty"`
 	AuthorizationResponseIssSupported bool     `json:"authorization_response_iss_parameter_supported"`
 	ClientDocumentsSupported          bool     `json:"client_id_metadata_document_supported,omitempty"`
 }
@@ -851,7 +873,7 @@ type MetadataResponse struct {
 // Metadata returns authorization server metadata matching api/openapi.yaml.
 func (s *Service) Metadata() MetadataResponse {
 	base := strings.TrimRight(s.cfg.Issuer, "/")
-	return MetadataResponse{
+	metadata := MetadataResponse{
 		Issuer:                            s.cfg.Issuer,
 		AuthorizationEndpoint:             base + "/oauth/authorize",
 		TokenEndpoint:                     base + "/oauth/token",
@@ -863,6 +885,22 @@ func (s *Service) Metadata() MetadataResponse {
 		AuthorizationResponseIssSupported: true,
 		ClientDocumentsSupported:          !s.clients.empty(),
 	}
+	if s.access == nil {
+		return metadata
+	}
+	metadata.GrantTypesSupported = append(metadata.GrantTypesSupported, grantTypeCompanyAccess)
+	metadata.GrantProfilesSupported = []string{companyAccessProfile}
+	signing := len(s.access.SigningClients())
+	if signing < len(s.access.secrets) {
+		metadata.TokenEndpointAuthMethodsSupported = append(metadata.TokenEndpointAuthMethodsSupported, "client_secret_basic", "client_secret_post")
+	}
+	if signing > 0 {
+		metadata.TokenEndpointAuthMethodsSupported = append(metadata.TokenEndpointAuthMethodsSupported, "private_key_jwt")
+		for _, algorithm := range statementAlgorithms {
+			metadata.TokenEndpointAuthAlgsSupported = append(metadata.TokenEndpointAuthAlgsSupported, string(algorithm))
+		}
+	}
+	return metadata
 }
 
 // ProtectedResourceMetadata describes an MCP server at the gateway as an OAuth resource.

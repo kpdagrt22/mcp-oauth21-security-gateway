@@ -99,10 +99,10 @@ func TestOAuthRevokeAndInternalRejectionMetrics(t *testing.T) {
 	ctx := context.Background()
 
 	tokens := mustIssueTokens(t, env)
-	if err := env.svc.Revoke(ctx, tokens.RefreshToken, testClientID); err != nil {
+	if err := env.svc.Revoke(ctx, tokens.RefreshToken, ClientCredentials{ID: testClientID}); err != nil {
 		t.Fatalf("Revoke() error = %v", err)
 	}
-	if err := env.svc.Revoke(ctx, "", testClientID); err == nil {
+	if err := env.svc.Revoke(ctx, "", ClientCredentials{ID: testClientID}); err == nil {
 		t.Fatal("Revoke(empty) error = nil, want error")
 	}
 	canceled, cancel := context.WithCancel(ctx)
