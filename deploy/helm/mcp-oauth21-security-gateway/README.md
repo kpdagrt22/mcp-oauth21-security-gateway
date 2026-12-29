@@ -33,6 +33,8 @@ Runs the gateway in Kubernetes 1.30 or newer. You need a PostgreSQL database, a 
 
 3. Make the gateway reachable at the address in `issuer`, with TLS. The chart can create an Ingress for it (`ingress.enabled=true`).
 
+   For [mTLS certificate-bound tokens](../../../docs/sender-constrained-tokens.md), the gateway itself must verify the client certificate: create a Secret with `tls.crt`, `tls.key` and (if used) `ca.crt`, set `tls.secretName` and `tls.clientCA`, and configure `GATEWAY_MTLS_CLIENTS` and the other sender-constraint settings in `env`. The probes switch to HTTPS automatically. A TLS-terminating Ingress or load balancer cannot be used for certificate-bound tokens; configure TLS passthrough on that path instead.
+
 4. [Connect a client](../../../docs/connect-a-client.md). `clients` above lets Claude Code connect as the agent `support-triage`, which has to be in your policy.
 
 ## Good to know

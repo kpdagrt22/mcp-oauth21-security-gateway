@@ -126,6 +126,11 @@ func discardLogger() *slog.Logger {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithClient(t, defaultClient())
+}
+
+func newTestEnvWithClient(t *testing.T, client store.Client) *testEnv {
+	t.Helper()
 	env := &testEnv{
 		store:   memory.New(),
 		auditor: &recordingAuditor{},
@@ -173,7 +178,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	svc.now = func() time.Time { return env.now }
 	env.svc = svc
-	if err := env.store.CreateClient(context.Background(), defaultClient()); err != nil {
+	if err := env.store.CreateClient(context.Background(), client); err != nil {
 		t.Fatalf("CreateClient() error = %v", err)
 	}
 	return env

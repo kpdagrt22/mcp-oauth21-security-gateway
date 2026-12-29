@@ -60,6 +60,8 @@ type listedClient struct {
 	// agent is empty if nobody can approve this client, because it is only listed for
 	// company access.
 	agent string
+	// requireDPoP makes tokens issued to this client DPoP-bound.
+	requireDPoP bool
 
 	mu      sync.Mutex // for loading
 	good    atomic.Pointer[clientDescription]
@@ -98,8 +100,9 @@ func ParseListedClients(raw string, logger *slog.Logger) (*ListedClients, error)
 		return clients, nil
 	}
 	var list []struct {
-		ID    string `json:"client_id"`
-		Agent string `json:"agent"`
+		ID          string `json:"client_id"`
+		Agent       string `json:"agent"`
+		RequireDPoP bool   `json:"require_dpop"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -119,7 +122,7 @@ func ParseListedClients(raw string, logger *slog.Logger) (*ListedClients, error)
 		if clients.byID[entry.ID] != nil {
 			return nil, fmt.Errorf("oauth: client %q is listed twice", entry.ID)
 		}
-		clients.byID[entry.ID] = &listedClient{id: entry.ID, agent: entry.Agent}
+		clients.byID[entry.ID] = &listedClient{id: entry.ID, agent: entry.Agent, requireDPoP: entry.RequireDPoP}
 	}
 	return clients, nil
 }

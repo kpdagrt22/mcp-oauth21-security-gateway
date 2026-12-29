@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/audit"
@@ -69,6 +72,10 @@ type MCPServer struct {
 	ToolClient    *tools.Client
 	// TrialMode lets calls through that the policy forbids, and records them.
 	TrialMode bool
+	// RequireDPoP requires DPoP-bound tokens for this MCP server.
+	RequireDPoP bool
+	// RequireMTLS requires certificate-bound tokens for this MCP server.
+	RequireMTLS bool
 }
 
 // Server owns the HTTP server lifecycle and its handlers.
@@ -78,6 +85,9 @@ type Server struct {
 	shutdownTimeout time.Duration
 	deps            Dependencies
 	proxies         []*proxy
+	tlsCertFile     string
+	tlsKeyFile      string
+	tlsClientCAFile string
 }
 
 // proxy handles the requests for one MCP server. Proxies have no lock or queue in common,
@@ -102,6 +112,9 @@ func New(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 		logger:          logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
 		deps:            deps,
+		tlsCertFile:     cfg.TLSCertFile,
+		tlsKeyFile:      cfg.TLSKeyFile,
+		tlsClientCAFile: cfg.TLSClientCAFile,
 	}
 	sessions := sessionSigner(deps.SessionKeys)
 	if len(sessions) == 0 {
@@ -189,7 +202,39 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen on %q: %w", s.httpServer.Addr, err)
 	}
+	if s.tlsCertFile != "" {
+		tlsListener, tlsErr := s.tlsListener(listener)
+		if tlsErr != nil {
+			_ = listener.Close()
+			return tlsErr
+		}
+		listener = tlsListener
+	}
 	return s.Serve(ctx, listener)
+}
+
+func (s *Server) tlsListener(listener net.Listener) (net.Listener, error) {
+	cert, err := tls.LoadX509KeyPair(s.tlsCertFile, s.tlsKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load TLS certificate and key: %w", err)
+	}
+	cfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	}
+	if s.tlsClientCAFile != "" {
+		pem, readErr := os.ReadFile(s.tlsClientCAFile) //nolint:gosec // The operator chooses the path.
+		if readErr != nil {
+			return nil, fmt.Errorf("read TLS client CA file: %w", readErr)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("TLS client CA file contains no valid certificates")
+		}
+		cfg.ClientCAs = pool
+		cfg.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	return tls.NewListener(listener, cfg), nil
 }
 
 // Serve serves HTTP on listener and performs a graceful shutdown when ctx is

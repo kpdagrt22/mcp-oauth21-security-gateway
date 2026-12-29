@@ -101,6 +101,7 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 		AllowedAudiences: []string{"https://gateway.example.test/mcp"},
 		AllowedScopes:    []string{"mcp:tools:read", "mcp:tools:call"},
 		Enabled:          true,
+		RequireDPoP:      true,
 		CreatedAt:        now,
 	}
 	if err := st.CreateClient(ctx, client); err != nil {
@@ -113,7 +114,7 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClient() error = %v", err)
 	}
-	if gotClient.AgentID != client.AgentID || strings.Join(gotClient.AllowedScopes, " ") != "mcp:tools:read mcp:tools:call" {
+	if gotClient.AgentID != client.AgentID || strings.Join(gotClient.AllowedScopes, " ") != "mcp:tools:read mcp:tools:call" || !gotClient.RequireDPoP {
 		t.Fatalf("GetClient() = %+v", gotClient)
 	}
 	if _, err := st.GetClient(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
@@ -130,6 +131,7 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 		Scopes:              client.AllowedScopes,
 		CodeChallenge:       strings.Repeat("A", 43),
 		CodeChallengeMethod: "S256",
+		DPoPJKT:             strings.Repeat("d", 43),
 		CreatedAt:           now,
 		ExpiresAt:           now.Add(5 * time.Minute),
 	}
@@ -138,21 +140,23 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 	}
 	oldHash := bytes.Repeat([]byte{0x21}, 32)
 	refreshToken := store.RefreshToken{
-		TokenHash: oldHash,
-		FamilyID:  testFamilyID,
-		ClientID:  client.ID,
-		AgentID:   client.AgentID,
-		Subject:   "agent:support-triage",
-		Audience:  client.AllowedAudiences[0],
-		Scopes:    client.AllowedScopes,
-		CreatedAt: now,
-		ExpiresAt: now.Add(time.Hour),
+		TokenHash:      oldHash,
+		FamilyID:       testFamilyID,
+		ClientID:       client.ID,
+		AgentID:        client.AgentID,
+		Subject:        "agent:support-triage",
+		Audience:       client.AllowedAudiences[0],
+		Scopes:         client.AllowedScopes,
+		DPoPJKT:        strings.Repeat("e", 43),
+		CertThumbprint: strings.Repeat("f", 43),
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(time.Hour),
 	}
 	consumed, err := st.ConsumeAuthCode(ctx, codeHash, refreshToken, now)
 	if err != nil {
 		t.Fatalf("ConsumeAuthCode() error = %v", err)
 	}
-	if consumed.ConsumedAt == nil || consumed.FamilyID != testFamilyID {
+	if consumed.ConsumedAt == nil || consumed.FamilyID != testFamilyID || consumed.DPoPJKT != strings.Repeat("d", 43) {
 		t.Fatalf("consumed auth code = %+v", consumed)
 	}
 	secondSession := refreshToken
@@ -166,14 +170,19 @@ func TestPostgresMigrationsStoreAndAppendOnlyAudit(t *testing.T) {
 	}
 
 	newHash := bytes.Repeat([]byte{0x22}, 32)
-	rotated, err := st.RotateRefreshToken(ctx, oldHash, newHash, []string{"mcp:tools:read"}, now.Add(2*time.Hour), now)
+	rotated, err := st.RotateRefreshToken(ctx, oldHash, newHash, []string{"mcp:tools:read"}, refreshToken.DPoPJKT, refreshToken.CertThumbprint, now.Add(2*time.Hour), now)
 	if err != nil {
 		t.Fatalf("RotateRefreshToken() error = %v", err)
 	}
-	if rotated.FamilyID != testFamilyID || strings.Join(rotated.Scopes, " ") != "mcp:tools:read" {
+	if rotated.FamilyID != testFamilyID || strings.Join(rotated.Scopes, " ") != "mcp:tools:read" ||
+		rotated.DPoPJKT != refreshToken.DPoPJKT || rotated.CertThumbprint != refreshToken.CertThumbprint {
 		t.Fatalf("rotated refresh token = %+v", rotated)
 	}
-	if _, err := st.RotateRefreshToken(ctx, oldHash, bytes.Repeat([]byte{0x23}, 32), client.AllowedScopes, now.Add(2*time.Hour), now); !errors.Is(err, store.ErrRefreshTokenReuse) {
+	storedRotated, err := st.GetRefreshToken(ctx, newHash)
+	if err != nil || storedRotated.DPoPJKT != refreshToken.DPoPJKT || storedRotated.CertThumbprint != refreshToken.CertThumbprint {
+		t.Fatalf("GetRefreshToken(rotated) = %+v, %v", storedRotated, err)
+	}
+	if _, err := st.RotateRefreshToken(ctx, oldHash, bytes.Repeat([]byte{0x23}, 32), client.AllowedScopes, "", "", now.Add(2*time.Hour), now); !errors.Is(err, store.ErrRefreshTokenReuse) {
 		t.Fatalf("refresh token reuse error = %v, want ErrRefreshTokenReuse", err)
 	}
 	if active, err := st.IsTokenFamilyActive(ctx, testFamilyID, now); err != nil || !active {

@@ -30,6 +30,9 @@ ingress:
   tls:
     - hosts: [gateway.example.com]
       secretName: gateway-tls
+tls:
+  secretName: gateway-listener-tls
+  clientCA: true
 serviceMonitor:
   enabled: true
   labels:

@@ -320,6 +320,13 @@ func TestOpenAPIVersionAndSecurity(t *testing.T) {
 	if scheme.Type != "http" || scheme.Scheme != "bearer" || scheme.BearerFormat != "JWT" {
 		t.Errorf("bearerAuth = %+v, want HTTP bearer JWT scheme", scheme)
 	}
+	dpop, ok := doc.Components.SecuritySchemes["dpopAuth"]
+	if !ok {
+		t.Fatal("dpopAuth security scheme is missing")
+	}
+	if dpop.Type != "http" || dpop.Scheme != "dpop" || dpop.BearerFormat != "JWT" {
+		t.Errorf("dpopAuth = %+v, want HTTP DPoP JWT scheme", dpop)
+	}
 }
 
 func TestOAuthDiscoveryAndAuthorizeContract(t *testing.T) {
@@ -358,8 +365,12 @@ func TestOAuthDiscoveryAndAuthorizeContract(t *testing.T) {
 		t.Errorf("grant_types_supported.items.enum = %q, want only authorization_code, refresh_token and jwt-bearer", got)
 	}
 	authMethods := nestedSchema(t, schemaProperty(t, metadata, "token_endpoint_auth_methods_supported"), "items")
-	if got := strings.Join(requireStringList(t, authMethods, "enum"), ","); got != "none,client_secret_basic,client_secret_post,private_key_jwt" {
+	if got := strings.Join(requireStringList(t, authMethods, "enum"), ","); got != "none,client_secret_basic,client_secret_post,private_key_jwt,tls_client_auth" {
 		t.Errorf("token_endpoint_auth_methods_supported.items.enum = %q", got)
+	}
+	dpopAlgs := nestedSchema(t, schemaProperty(t, metadata, "dpop_signing_alg_values_supported"), "items")
+	if got := strings.Join(requireStringList(t, dpopAlgs, "enum"), ","); got != "ES256,ES384,ES512,PS256,PS384,PS512,RS256,RS384,RS512,EdDSA" {
+		t.Errorf("dpop_signing_alg_values_supported.items.enum = %q", got)
 	}
 	requireProblemResponse(t, discovery, "500")
 
@@ -387,6 +398,10 @@ func TestOAuthDiscoveryAndAuthorizeContract(t *testing.T) {
 	codeChallengeMethod := requireParameter(t, authorize, "code_challenge_method", "query")
 	if !codeChallengeMethod.Required {
 		t.Error("code_challenge_method must be required")
+	}
+	dpopJKT := requireParameter(t, authorize, "dpop_jkt", "query")
+	if dpopJKT.Required || dpopJKT.Schema["minLength"] != 43 || dpopJKT.Schema["maxLength"] != 43 {
+		t.Errorf("dpop_jkt schema = %+v, want optional 43-character thumbprint", dpopJKT.Schema)
 	}
 	methods := requireStringList(t, codeChallengeMethod.Schema, "enum")
 	if len(methods) != 1 || methods[0] != "S256" {
@@ -509,8 +524,12 @@ func TestOAuthTokenAndRevocationContract(t *testing.T) {
 		requireStringList(t, tokenResponseSchema, "required"),
 		"access_token", "token_type", "expires_in", "scope", // company access has no refresh_token
 	)
-	if got := schemaProperty(t, tokenResponseSchema, "token_type")["const"]; got != "Bearer" {
-		t.Errorf("TokenResponse.token_type.const = %v, want Bearer", got)
+	if got := strings.Join(requireStringList(t, schemaProperty(t, tokenResponseSchema, "token_type"), "enum"), ","); got != "Bearer,DPoP" {
+		t.Errorf("TokenResponse.token_type.enum = %q, want Bearer,DPoP", got)
+	}
+	dpopHeader := requireParameter(t, token, "DPoP", "header")
+	if dpopHeader.Required {
+		t.Error("DPoP header must be optional on the token endpoint")
 	}
 	requireProblemResponse(t, token, "400")
 	requireProblemResponse(t, token, "401")
@@ -551,6 +570,18 @@ func TestMCPProxyContract(t *testing.T) {
 	}
 	if !bearerSecured {
 		t.Error("/mcp must require the bearerAuth security scheme with no scopes")
+	}
+	dpopSecured := false
+	for _, requirement := range mcp.Security {
+		if scopes, ok := requirement["dpopAuth"]; ok && len(scopes) == 0 {
+			dpopSecured = true
+		}
+	}
+	if !dpopSecured {
+		t.Error("/mcp must accept the dpopAuth security scheme with no scopes")
+	}
+	if parameter := requireParameter(t, mcp, "DPoP", "header"); parameter.Required {
+		t.Error("DPoP header on /mcp must be optional for unbound tokens")
 	}
 
 	if mcp.RequestBody == nil || !mcp.RequestBody.Required {

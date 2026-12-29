@@ -179,7 +179,7 @@ func (s *Store) GetRefreshToken(ctx context.Context, tokenHash []byte) (store.Re
 // RotateRefreshToken atomically marks oldHash as replaced by newHash and stores
 // the replacement. Presenting an already rotated or revoked token returns the
 // old record with store.ErrRefreshTokenReuse.
-func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, expiresAt, now time.Time) (store.RefreshToken, error) {
+func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, dpopJKT, certThumbprint string, expiresAt, now time.Time) (store.RefreshToken, error) {
 	if err := ctx.Err(); err != nil {
 		return store.RefreshToken{}, err
 	}
@@ -203,17 +203,19 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte,
 	}
 
 	newToken := store.RefreshToken{
-		TokenHash:  cloneBytes(newHash),
-		FamilyID:   old.FamilyID,
-		ClientID:   old.ClientID,
-		AgentID:    old.AgentID,
-		Subject:    old.Subject,
-		Audience:   old.Audience,
-		Scopes:     cloneStrings(scopes),
-		CreatedAt:  now.UTC(),
-		ExpiresAt:  expiresAt.UTC(),
-		ApprovedBy: old.ApprovedBy,
-		ApprovedAt: old.ApprovedAt,
+		TokenHash:      cloneBytes(newHash),
+		FamilyID:       old.FamilyID,
+		ClientID:       old.ClientID,
+		AgentID:        old.AgentID,
+		Subject:        old.Subject,
+		Audience:       old.Audience,
+		Scopes:         cloneStrings(scopes),
+		CreatedAt:      now.UTC(),
+		ExpiresAt:      expiresAt.UTC(),
+		ApprovedBy:     old.ApprovedBy,
+		ApprovedAt:     old.ApprovedAt,
+		DPoPJKT:        dpopJKT,
+		CertThumbprint: certThumbprint,
 	}
 	old.ReplacedByHash = cloneBytes(newHash)
 	s.refresh[oldKey] = cloneRefreshToken(old)

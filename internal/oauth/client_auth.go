@@ -24,6 +24,8 @@ type ClientCredentials struct {
 	// Assertion is a statement that the client signed with its own key.
 	Assertion     string
 	AssertionType string
+	// Certificate is the verified TLS client certificate, if the request used mTLS.
+	Certificate *ClientCertificate
 }
 
 // clientCredentials reads the credentials from the form or from the Authorization header.
@@ -33,6 +35,7 @@ func clientCredentials(r *http.Request, form url.Values) (ClientCredentials, err
 		Secret:        form.Get("client_secret"),
 		Assertion:     form.Get("client_assertion"),
 		AssertionType: form.Get("client_assertion_type"),
+		Certificate:   VerifiedClientCertificate(r),
 	}
 	if user, password, ok := r.BasicAuth(); ok {
 		// RFC 6749 encodes both like form fields first.
@@ -55,6 +58,15 @@ func clientCredentials(r *http.Request, form url.Values) (ClientCredentials, err
 // authenticateClient returns the ID of a client, and whether it proved who it is. Clients
 // that cannot keep a secret only have an ID. One that has a secret or a key must use it.
 func (s *Service) authenticateClient(ctx context.Context, credentials ClientCredentials) (clientID string, proven bool, err error) {
+	if expected, ok := s.mtls.expected(credentials.ID); ok {
+		if credentials.Secret != "" || credentials.Assertion != "" || credentials.AssertionType != "" {
+			return "", false, oauthError("invalid_request", "use only the registered TLS client certificate to authenticate this client")
+		}
+		if !expected.matches(credentials.Certificate) {
+			return "", false, oauthError("invalid_client", "the client certificate is missing or does not match the registered identity")
+		}
+		return credentials.ID, true, nil
+	}
 	if credentials.Assertion != "" || credentials.AssertionType != "" {
 		clientID, err = s.verifyClientAssertion(ctx, credentials)
 		return clientID, err == nil, err

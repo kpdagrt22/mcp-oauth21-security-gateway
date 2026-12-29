@@ -20,9 +20,11 @@ type MCPServer struct {
 	// URL is where the gateway reaches it.
 	URL string `json:"url"`
 	// PolicyPath and ToolsPath are files. In the list of servers, they are relative to it.
-	PolicyPath string `json:"policy"`
-	ToolsPath  string `json:"approvedTools"`
-	TrialMode  bool   `json:"trialMode"`
+	PolicyPath  string `json:"policy"`
+	ToolsPath   string `json:"approvedTools"`
+	TrialMode   bool   `json:"trialMode"`
+	RequireDPoP bool   `json:"requireDPoP"`
+	RequireMTLS bool   `json:"requireMTLS"`
 }
 
 // A name is part of an address, a label of metrics and part of a file name.
@@ -32,7 +34,10 @@ var serverName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // describe.
 func (c Config) MCPServers() ([]MCPServer, error) {
 	if c.ServersPath == "" {
-		return []MCPServer{{URL: c.UpstreamMCPURL, PolicyPath: c.PolicyPath, ToolsPath: c.ToolsPath, TrialMode: c.TrialMode}}, nil
+		return []MCPServer{{
+			URL: c.UpstreamMCPURL, PolicyPath: c.PolicyPath, ToolsPath: c.ToolsPath, TrialMode: c.TrialMode,
+			RequireDPoP: c.RequireDPoP, RequireMTLS: c.RequireMTLS,
+		}}, nil
 	}
 	servers, err := ReadMCPServers(c.ServersPath)
 	if err != nil {
@@ -40,6 +45,8 @@ func (c Config) MCPServers() ([]MCPServer, error) {
 	}
 	for i := range servers {
 		servers[i].TrialMode = servers[i].TrialMode || c.TrialMode
+		servers[i].RequireDPoP = servers[i].RequireDPoP || c.RequireDPoP
+		servers[i].RequireMTLS = servers[i].RequireMTLS || c.RequireMTLS
 	}
 	return servers, nil
 }

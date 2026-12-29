@@ -22,6 +22,12 @@ type SessionChecker interface {
 	IsTokenFamilyActive(ctx context.Context, familyID string, now time.Time) (bool, error)
 }
 
+// DPoPReplayStore remembers DPoP proof identifiers so a proof cannot be
+// replayed at another gateway. Store implementations provide it.
+type DPoPReplayStore interface {
+	UseOnce(ctx context.Context, proofHash []byte, expiresAt, now time.Time) (bool, error)
+}
+
 // Principal is the authenticated agent identity attached to a request context.
 type Principal struct {
 	Agent  Agent
@@ -30,17 +36,40 @@ type Principal struct {
 
 type principalContextKey struct{}
 
-var errAuthBackend = errors.New("policy: authentication backend unavailable")
+var (
+	errAuthBackend       = errors.New("policy: authentication backend unavailable")
+	errDPoPNonceRequired = errors.New("policy: a fresh DPoP nonce is required")
+)
 
 // Authenticator verifies Bearer JWTs and binds them to active policy agents.
 type Authenticator struct {
-	policy    *Policy
-	verifier  oauth.AccessTokenVerifier
-	sessions  SessionChecker
-	audience  string
-	challenge string
-	telemetry *observability.Telemetry
-	now       func() time.Time
+	policy           *Policy
+	verifier         oauth.AccessTokenVerifier
+	sessions         SessionChecker
+	replay           DPoPReplayStore
+	audience         string
+	challenge        string
+	dpopChallenge    string
+	requireDPoP      bool
+	requireMTLS      bool
+	requireDPoPNonce bool
+	telemetry        *observability.Telemetry
+	now              func() time.Time
+}
+
+// WithRequiredNonce requires DPoP proofs to carry a server-issued nonce.
+func (a *Authenticator) WithRequiredNonce(require bool) *Authenticator {
+	a.requireDPoPNonce = require
+	return a
+}
+
+// WithRequiredBinding requires tokens presented to this authenticator to be
+// DPoP-bound and/or certificate-bound. It is used when a server's configuration
+// requires sender-constrained tokens even for older tokens.
+func (a *Authenticator) WithRequiredBinding(requireDPoP, requireMTLS bool) *Authenticator {
+	a.requireDPoP = requireDPoP
+	a.requireMTLS = requireMTLS
+	return a
 }
 
 // WithTelemetry attaches observability instrumentation to the authenticator.
@@ -67,14 +96,19 @@ func NewAuthenticator(p *Policy, verifier oauth.AccessTokenVerifier, sessions Se
 	if err != nil {
 		return nil, fmt.Errorf("policy: audience: %w", err)
 	}
-	return &Authenticator{
-		policy:    p,
-		verifier:  verifier,
-		sessions:  sessions,
-		audience:  audience,
-		challenge: `Bearer realm="mcp-gateway", resource_metadata="` + metadataURL + `"`,
-		now:       time.Now,
-	}, nil
+	auth := &Authenticator{
+		policy:        p,
+		verifier:      verifier,
+		sessions:      sessions,
+		audience:      audience,
+		challenge:     `Bearer realm="mcp-gateway", resource_metadata="` + metadataURL + `"`,
+		dpopChallenge: `DPoP realm="mcp-gateway", resource_metadata="` + metadataURL + `"`,
+		now:           time.Now,
+	}
+	if replay, ok := sessions.(DPoPReplayStore); ok {
+		auth.replay = replay
+	}
+	return auth, nil
 }
 
 // Require wraps next with Bearer authentication and bound-agent verification.
@@ -92,13 +126,26 @@ func (a *Authenticator) Require(next http.Handler) http.Handler {
 				return
 			}
 			a.telemetry.MCPDecision("deny")
+			if errors.Is(err, errDPoPNonceRequired) {
+				if manager, ok := a.verifier.(oauth.DPoPNonceManager); ok {
+					w.Header().Set("DPoP-Nonce", manager.DPoPNonce(a.now().UTC()))
+				}
+				w.Header().Set("WWW-Authenticate", a.dpopChallenge+`, error="use_dpop_nonce"`)
+				problem.WriteStatus(w, http.StatusUnauthorized, "use_dpop_nonce", "Unauthorized", "A fresh DPoP nonce is required.")
+				return
+			}
 			challenge := a.challenge
+			errorCode := "invalid_token"
+			if errors.Is(err, oauth.ErrInvalidDPoPProof) {
+				challenge = a.dpopChallenge
+				errorCode = "invalid_dpop_proof"
+			}
 			// A request without credentials gets no error code (RFC 6750).
-			if len(r.Header.Values("Authorization")) > 0 {
-				challenge += `, error="invalid_token"`
+			if len(r.Header.Values("Authorization")) > 0 || len(r.Header.Values(oauth.DPoPHeader)) > 0 {
+				challenge += `, error="` + errorCode + `"`
 			}
 			w.Header().Set("WWW-Authenticate", challenge)
-			problem.WriteStatus(w, http.StatusUnauthorized, "invalid_token", "Unauthorized", "A valid bound-agent bearer token is required.")
+			problem.WriteStatus(w, http.StatusUnauthorized, "invalid_token", "Unauthorized", "A valid bound-agent sender-constrained token is required.")
 			return
 		}
 		span.SetAttributes(
@@ -111,7 +158,7 @@ func (a *Authenticator) Require(next http.Handler) http.Handler {
 }
 
 func (a *Authenticator) authenticate(r *http.Request) (Principal, error) {
-	token, err := extractBearerToken(r)
+	scheme, token, err := extractAuthorization(r)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -119,6 +166,32 @@ func (a *Authenticator) authenticate(r *http.Request) (Principal, error) {
 	claims, err := a.verifier.VerifyAccessToken(token, a.audience, now)
 	if err != nil {
 		return Principal{}, err
+	}
+	binding := claims.TokenBinding()
+	if a.requireDPoP && binding.DPoPJKT == "" {
+		return Principal{}, fmt.Errorf("%w: a DPoP-bound token is required for this MCP server", oauth.ErrInvalidDPoPProof)
+	}
+	if a.requireMTLS && binding.CertThumbprint == "" {
+		return Principal{}, errors.New("policy: a certificate-bound token is required for this MCP server")
+	}
+	switch scheme {
+	case "DPoP":
+		if binding.DPoPJKT == "" {
+			return Principal{}, fmt.Errorf("%w: the DPoP authorization scheme requires a DPoP-bound token", oauth.ErrInvalidDPoPProof)
+		}
+		if err := a.verifyRequestProof(r, token, binding.DPoPJKT, now); err != nil {
+			return Principal{}, err
+		}
+	case "Bearer":
+		if binding.DPoPJKT != "" {
+			return Principal{}, fmt.Errorf("%w: a DPoP-bound token requires the DPoP authorization scheme", oauth.ErrInvalidDPoPProof)
+		}
+	}
+	if binding.CertThumbprint != "" {
+		cert := oauth.VerifiedClientCertificate(r)
+		if cert == nil || cert.Thumbprint != binding.CertThumbprint {
+			return Principal{}, errors.New("policy: the TLS client certificate does not match the token binding")
+		}
 	}
 	agent, ok := a.policy.AgentByID(claims.AgentID)
 	if !ok {
@@ -148,14 +221,52 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	return principal, ok
 }
 
-func extractBearerToken(r *http.Request) (string, error) {
+func (a *Authenticator) verifyRequestProof(r *http.Request, token, jkt string, now time.Time) error {
+	values := r.Header.Values(oauth.DPoPHeader)
+	if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+		return fmt.Errorf("%w: exactly one DPoP proof header is required", oauth.ErrInvalidDPoPProof)
+	}
+	proof, err := oauth.VerifyAccessTokenDPoP(values[0], r.Method, a.audience, token, now)
+	if err != nil {
+		return err
+	}
+	if proof.JKT != jkt {
+		return fmt.Errorf("%w: DPoP proof key does not match the token binding", oauth.ErrInvalidDPoPProof)
+	}
+	if a.requireDPoPNonce {
+		manager, ok := a.verifier.(oauth.DPoPNonceManager)
+		if !ok || proof.Nonce == "" || !manager.ValidDPoPNonce(proof.Nonce, now) {
+			return errDPoPNonceRequired
+		}
+	}
+	if a.replay == nil {
+		return fmt.Errorf("%w: DPoP replay store unavailable", errAuthBackend)
+	}
+	first, err := a.replay.UseOnce(r.Context(), oauth.DPoPReplayHash(proof.JKT, proof.JTI), now.Add(2*time.Minute), now)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errAuthBackend, err)
+	}
+	if !first {
+		return fmt.Errorf("%w: DPoP proof was already used", oauth.ErrInvalidDPoPProof)
+	}
+	return nil
+}
+
+func extractAuthorization(r *http.Request) (scheme, token string, err error) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
-		return "", errors.New("policy: exactly one Authorization header is required")
+		return "", "", errors.New("policy: exactly one Authorization header is required")
 	}
 	parts := strings.Fields(values[0])
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
-		return "", errors.New("policy: malformed bearer authorization header")
+	if len(parts) != 2 || parts[1] == "" {
+		return "", "", errors.New("policy: malformed authorization header")
 	}
-	return parts[1], nil
+	switch {
+	case strings.EqualFold(parts[0], "Bearer"):
+		return "Bearer", parts[1], nil
+	case strings.EqualFold(parts[0], "DPoP"):
+		return "DPoP", parts[1], nil
+	default:
+		return "", "", errors.New("policy: unsupported authorization scheme")
+	}
 }

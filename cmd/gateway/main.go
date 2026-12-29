@@ -227,15 +227,25 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			}
 		}()
 	}
+	mtlsClients, err := oauth.ParseMTLSClientAuth(cfg.MTLSClientAuth)
+	if err != nil {
+		return fmt.Errorf("load %s: %w", "GATEWAY_MTLS_CLIENTS", err)
+	}
 	resources := make([]oauth.Resource, 0, len(mcpServers))
 	for _, mcpServer := range mcpServers {
-		resources = append(resources, oauth.Resource{Address: mcpServer.Address, Agents: mcpServer.Policy, TrialMode: mcpServer.TrialMode})
+		resources = append(resources, oauth.Resource{
+			Address: mcpServer.Address, Agents: mcpServer.Policy, TrialMode: mcpServer.TrialMode,
+			RequireDPoP: mcpServer.RequireDPoP, RequireMTLS: mcpServer.RequireMTLS,
+		})
 	}
 	oauthService, err := oauth.NewService(oauth.ServiceConfig{
-		Issuer:          cfg.OAuthIssuer,
-		AccessTokenTTL:  cfg.AccessTokenTTL,
-		RefreshTokenTTL: cfg.RefreshTokenTTL,
-		AuthCodeTTL:     cfg.AuthCodeTTL,
+		Issuer:           cfg.OAuthIssuer,
+		AccessTokenTTL:   cfg.AccessTokenTTL,
+		RefreshTokenTTL:  cfg.RefreshTokenTTL,
+		AuthCodeTTL:      cfg.AuthCodeTTL,
+		RequireDPoP:      cfg.RequireDPoP,
+		RequireMTLS:      cfg.RequireMTLS,
+		RequireDPoPNonce: cfg.RequireDPoPNonce,
 	}, oauth.ServiceDependencies{
 		Store:     persistence,
 		Resources: resources,
@@ -244,6 +254,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Company:   company,
 		Clients:   clients,
 		Access:    access,
+		MTLS:      mtlsClients,
 		Auditor:   auditRecorder,
 		Logger:    logger,
 		Telemetry: telemetry,
@@ -266,6 +277,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			return fmt.Errorf("initialize authenticator: %w", err)
 		}
 		mcpServer.Auth.WithTelemetry(serverTelemetry)
+		mcpServer.Auth.WithRequiredBinding(mcpServer.RequireDPoP, mcpServer.RequireMTLS)
+		mcpServer.Auth.WithRequiredNonce(cfg.RequireDPoPNonce)
 		if mcpServer.URL != nil {
 			mcpServer.ToolClient = &tools.Client{
 				HTTP: upstreamClient, URL: mcpServer.URL.String(), Version: version, MaxBytes: cfg.MaxRequestBytes,
@@ -300,6 +313,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		"store", storeKind(cfg),
 		"other_signing_keys", len(cfg.JWTOtherKeys),
 		"other_audit_keys", len(cfg.TraceOtherKeys),
+		"tls_enabled", cfg.TLSCertFile != "",
+		"require_dpop", cfg.RequireDPoP,
+		"require_mtls", cfg.RequireMTLS,
 	)
 
 	for _, mcpServer := range mcpServers {
@@ -309,6 +325,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			"upstream_configured", mcpServer.URL != nil,
 			"tools_need_approval", mcpServer.ApprovedTools != nil,
 			"trial_mode", mcpServer.TrialMode,
+			"require_dpop", mcpServer.RequireDPoP,
+			"require_mtls", mcpServer.RequireMTLS,
 		)
 	}
 

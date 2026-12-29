@@ -25,27 +25,27 @@ func TestMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := writeServers(t, `[
-		{"name": "github", "url": "http://github:8080/mcp", "policy": "github/policy.json", "approvedTools": "github/tools.json", "trialMode": true},
-		{"name": "tickets-2", "url": "https://tickets.example.com/mcp", "policy": "`+filepath.ToSlash(absolute)+`"}
+		{"name": "github", "url": "http://github:8080/mcp", "policy": "github/policy.json", "approvedTools": "github/tools.json", "trialMode": true, "requireDPoP": true},
+		{"name": "tickets-2", "url": "https://tickets.example.com/mcp", "policy": "`+filepath.ToSlash(absolute)+`", "requireMTLS": true}
 	]`)
 	folder := filepath.Dir(path)
 	want := []MCPServer{
-		{Name: "github", URL: "http://github:8080/mcp", PolicyPath: filepath.Join(folder, "github", "policy.json"), ToolsPath: filepath.Join(folder, "github", "tools.json"), TrialMode: true},
-		{Name: "tickets-2", URL: "https://tickets.example.com/mcp", PolicyPath: filepath.ToSlash(absolute)},
+		{Name: "github", URL: "http://github:8080/mcp", PolicyPath: filepath.Join(folder, "github", "policy.json"), ToolsPath: filepath.Join(folder, "github", "tools.json"), TrialMode: true, RequireDPoP: true},
+		{Name: "tickets-2", URL: "https://tickets.example.com/mcp", PolicyPath: filepath.ToSlash(absolute), RequireMTLS: true},
 	}
 	got, err := Config{ServersPath: path}.MCPServers()
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("MCPServers() = %+v, %v, want %+v", got, err, want)
 	}
 	// The setting for all servers cannot be weaker than what somebody expects of it.
-	got, err = Config{ServersPath: path, TrialMode: true}.MCPServers()
-	if err != nil || !got[0].TrialMode || !got[1].TrialMode {
-		t.Errorf("with trial mode for all: %+v, %v", got, err)
+	got, err = Config{ServersPath: path, TrialMode: true, RequireDPoP: true, RequireMTLS: true}.MCPServers()
+	if err != nil || !got[0].TrialMode || !got[1].TrialMode || !got[0].RequireDPoP || !got[0].RequireMTLS || !got[1].RequireDPoP || !got[1].RequireMTLS {
+		t.Errorf("with global overrides: %+v, %v", got, err)
 	}
 
-	only := Config{UpstreamMCPURL: "http://mcp:8080/mcp", PolicyPath: "p.json", ToolsPath: "t.json", TrialMode: true}
+	only := Config{UpstreamMCPURL: "http://mcp:8080/mcp", PolicyPath: "p.json", ToolsPath: "t.json", TrialMode: true, RequireDPoP: true, RequireMTLS: true}
 	got, err = only.MCPServers()
-	if err != nil || !reflect.DeepEqual(got, []MCPServer{{URL: "http://mcp:8080/mcp", PolicyPath: "p.json", ToolsPath: "t.json", TrialMode: true}}) {
+	if err != nil || !reflect.DeepEqual(got, []MCPServer{{URL: "http://mcp:8080/mcp", PolicyPath: "p.json", ToolsPath: "t.json", TrialMode: true, RequireDPoP: true, RequireMTLS: true}}) {
 		t.Errorf("without a list: %+v, %v", got, err)
 	}
 }

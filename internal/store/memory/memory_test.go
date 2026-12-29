@@ -166,7 +166,7 @@ func TestRefreshTokenRotationReuseAndRevocation(t *testing.T) {
 	}
 
 	newHash := testHash(11)
-	rotated, err := st.RotateRefreshToken(ctx, oldHash, newHash, []string{"mcp:tools:read"}, now.Add(2*time.Hour), now)
+	rotated, err := st.RotateRefreshToken(ctx, oldHash, newHash, []string{"mcp:tools:read"}, "", "", now.Add(2*time.Hour), now)
 	if err != nil {
 		t.Fatalf("RotateRefreshToken() error = %v", err)
 	}
@@ -178,7 +178,7 @@ func TestRefreshTokenRotationReuseAndRevocation(t *testing.T) {
 		t.Fatalf("GetRefreshToken(old) = %+v, %v, want replaced_by_hash set", oldRecord, err)
 	}
 
-	reused, err := st.RotateRefreshToken(ctx, oldHash, testHash(12), []string{"mcp:tools:read"}, now.Add(2*time.Hour), now)
+	reused, err := st.RotateRefreshToken(ctx, oldHash, testHash(12), []string{"mcp:tools:read"}, "", "", now.Add(2*time.Hour), now)
 	if !errors.Is(err, store.ErrRefreshTokenReuse) {
 		t.Fatalf("reuse RotateRefreshToken() error = %v, want ErrRefreshTokenReuse", err)
 	}
@@ -196,10 +196,10 @@ func TestRefreshTokenRotationReuseAndRevocation(t *testing.T) {
 	if err != nil || active {
 		t.Fatalf("IsTokenFamilyActive() after revoke = %v, %v, want false", active, err)
 	}
-	if _, err := st.RotateRefreshToken(ctx, newHash, testHash(13), []string{"mcp:tools:read"}, now.Add(2*time.Hour), now); !errors.Is(err, store.ErrRefreshTokenReuse) {
+	if _, err := st.RotateRefreshToken(ctx, newHash, testHash(13), []string{"mcp:tools:read"}, "", "", now.Add(2*time.Hour), now); !errors.Is(err, store.ErrRefreshTokenReuse) {
 		t.Fatalf("RotateRefreshToken(revoked) error = %v, want ErrRefreshTokenReuse", err)
 	}
-	if _, err := st.RotateRefreshToken(ctx, testHash(99), testHash(14), nil, now, now); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.RotateRefreshToken(ctx, testHash(99), testHash(14), nil, "", "", now, now); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("RotateRefreshToken(missing) error = %v, want ErrNotFound", err)
 	}
 
@@ -209,7 +209,7 @@ func TestRefreshTokenRotationReuseAndRevocation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateRefreshToken(expired) error = %v", err)
 	}
-	if _, err := st.RotateRefreshToken(ctx, expiredHash, testHash(21), nil, now, now); !errors.Is(err, store.ErrRefreshTokenExpired) {
+	if _, err := st.RotateRefreshToken(ctx, expiredHash, testHash(21), nil, "", "", now, now); !errors.Is(err, store.ErrRefreshTokenExpired) {
 		t.Fatalf("RotateRefreshToken(expired) error = %v, want ErrRefreshTokenExpired", err)
 	}
 }
@@ -233,7 +233,7 @@ func TestRotateDuplicateNewHash(t *testing.T) {
 	if err := st.CreateRefreshToken(ctx, second); err != nil {
 		t.Fatalf("CreateRefreshToken(second) error = %v", err)
 	}
-	if _, err := st.RotateRefreshToken(ctx, first.TokenHash, second.TokenHash, []string{"scope"}, now.Add(time.Hour), now); !errors.Is(err, store.ErrAlreadyExists) {
+	if _, err := st.RotateRefreshToken(ctx, first.TokenHash, second.TokenHash, []string{"scope"}, "", "", now.Add(time.Hour), now); !errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("RotateRefreshToken(duplicate new hash) error = %v, want ErrAlreadyExists", err)
 	}
 }
