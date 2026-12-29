@@ -88,14 +88,23 @@ func (s *Store) CreateClient(ctx context.Context, client store.Client) error {
 	if client.CreatedAt.IsZero() {
 		client.CreatedAt = time.Now().UTC()
 	}
+	// Do not mention require_dpop here: older gateway versions share this schema
+	// in rolling upgrades and a new dev/load-test binary may register a client
+	// before the new gateway has applied migration 0008. The default is false.
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO oauth_clients (
 			client_id, client_name, agent_id, redirect_uris,
-			allowed_audiences, allowed_scopes, enabled, require_dpop, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			allowed_audiences, allowed_scopes, enabled, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 		client.ID, client.Name, client.AgentID, client.RedirectURIs,
-		client.AllowedAudiences, client.AllowedScopes, client.Enabled, client.RequireDPoP, client.CreatedAt,
+		client.AllowedAudiences, client.AllowedScopes, client.Enabled, client.CreatedAt,
 	)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	if client.RequireDPoP {
+		_, err = s.pool.Exec(ctx, `UPDATE oauth_clients SET require_dpop = TRUE WHERE client_id = $1`, client.ID)
+	}
 	return mapStoreError(err)
 }
 
