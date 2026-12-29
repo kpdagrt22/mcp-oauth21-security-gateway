@@ -38,7 +38,7 @@
 | `GATEWAY_HTTP_ADDR` | `:8080` | Public HTTP listen address (`host:port`, port `1`–`65535`) |
 | `GATEWAY_METRICS_ADDR` | `:9090` | Dedicated internal metrics listener (must differ from `GATEWAY_HTTP_ADDR`) |
 | `GATEWAY_ENV` | `development` | `development`, `test`, `staging`, `production` |
-| `GATEWAY_SHUTDOWN_TIMEOUT` | `10s` | How long running calls may take to finish when the gateway stops. If you raise `GATEWAY_UPSTREAM_TIMEOUT`, raise this too. In Kubernetes, the Helm chart leaves at most `25s` |
+| `GATEWAY_SHUTDOWN_TIMEOUT` | `10s` | How long running calls may take to finish when the gateway stops. The three timeout values must satisfy `GATEWAY_UPSTREAM_TIMEOUT` ≤ `GATEWAY_SHUTDOWN_TIMEOUT - 5s` < `terminationGracePeriodSeconds - 5s`: the 5s `preStop` sleep comes out of the Kubernetes grace period, so with the default `30s` grace period the chart leaves at most `25s` for shutdown |
 | `GATEWAY_HTTP_READ_HEADER_TIMEOUT` | `5s` | Maximum time to read request headers |
 | `GATEWAY_HTTP_READ_TIMEOUT` | `15s` | Maximum time to read the full request |
 | `GATEWAY_HTTP_WRITE_TIMEOUT` | `15s` | Maximum time to write the response (must be greater than `GATEWAY_UPSTREAM_TIMEOUT`) |

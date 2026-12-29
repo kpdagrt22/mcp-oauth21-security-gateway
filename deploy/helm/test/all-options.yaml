@@ -1,3 +1,4 @@
+terminationGracePeriodSeconds: 90
 # The parts of the chart that the test cluster does not have the software for.
 # scripts/test-chart.sh only checks them against their schemas.
 companyAccess:

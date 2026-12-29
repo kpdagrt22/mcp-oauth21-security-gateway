@@ -29,6 +29,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 30 }}
       serviceAccountName: {{ include "gateway.fullname" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false

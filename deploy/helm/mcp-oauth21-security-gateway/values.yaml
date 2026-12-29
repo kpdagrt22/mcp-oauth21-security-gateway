@@ -72,6 +72,9 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Seconds Kubernetes waits before stopping a pod; must exceed 5s preStop + GATEWAY_SHUTDOWN_TIMEOUT
+terminationGracePeriodSeconds: 30
+
 replicaCount: 1
 autoscaling:
   enabled: false
