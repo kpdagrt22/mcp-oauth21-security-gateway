@@ -17,6 +17,8 @@
 
 [`api/openapi.yaml`](../api/openapi.yaml) is the OpenAPI 3.1.0 contract. Dynamic client registration is out of scope; operators [list the clients](#clients) or add rows to `oauth_clients`. Clients are public agent clients identified by `client_id`, bound to one policy `agent_id`, and constrained by `redirect_uris`, `allowed_audiences`, and `allowed_scopes`.
 
+For mapping each control to audit evidence, tests, commands and known gaps for SOC 2, ISO 27001/42001, HIPAA, PCI DSS, NIST AI RMF, OWASP MCP Top 10 and EU AI Act discussions, see [Compliance control mapping and audit evidence matrix](compliance-controls.md).
+
 ### What `/mcp` forwards
 
 - **Methods:** `initialize`, `server/discover`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, and `tools/call` if the policy allows it. Everything else gets `403 method_denied`.

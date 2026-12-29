@@ -107,6 +107,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 - [How fast is the gateway?](docs/performance.md), and how to measure it
 - [Architecture and threat model](docs/architecture.md), with the decision records
 - [API, configuration and observability reference](docs/reference.md)
+- [Compliance control mapping and audit evidence matrix](docs/compliance-controls.md)
 - [Runbook: an agent does something wrong](docs/runbook.md)
 - [Development: step-by-step `curl` flow, tests and CI](docs/development.md)
 - [Deploying on Kubernetes with Helm](deploy/helm/mcp-oauth21-security-gateway/README.md)
