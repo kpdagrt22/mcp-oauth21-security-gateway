@@ -1,5 +1,7 @@
 # Security Policy
 
+For a traceable map from implemented controls to audit evidence, tests, commands, customer responsibilities and known gaps, see [Compliance control mapping and audit evidence matrix](docs/compliance-controls.md). It supports audit evidence; it is not a compliance certification.
+
 ## Supported Versions
 
 This repository is under active development. Security fixes are applied to `main` and shipped in the next release; older releases and downstream forks are not supported.
