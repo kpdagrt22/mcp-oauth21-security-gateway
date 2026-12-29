@@ -145,6 +145,18 @@ paths:
           schema:
             type: string
             format: uri
+        - name: dpop_jkt
+          in: query
+          required: false
+          description: |
+            RFC 9449 JWK thumbprint of the DPoP key that the client will use at
+            /oauth/token. When present, the authorization code can only be
+            redeemed with a DPoP proof from that key.
+          schema:
+            type: string
+            minLength: 43
+            maxLength: 43
+            pattern: '^[A-Za-z0-9_-]{43}$'
       responses:
         '302':
           description: With the company login, redirect to the identity provider. A cookie keeps the encrypted request.
@@ -332,6 +344,21 @@ paths:
         With GATEWAY_COMPANY_ACCESS, clients can also exchange a statement that
         the company's identity provider signed about a person (ID-JAG). There is
         no refresh token for it. The client gets a new statement instead.
+
+        Clients may send an RFC 9449 DPoP proof in the `DPoP` header. The issued
+        access token is then bound to the proof key (`cnf.jkt`) and `token_type`
+        is `DPoP`. When configured to require DPoP or mTLS, a missing proof or
+        client certificate is rejected.
+      parameters:
+        - name: DPoP
+          in: header
+          required: false
+          description: |
+            RFC 9449 DPoP proof for the token request. It must match the token
+            endpoint URL and POST method. Required when a client, MCP server or
+            the gateway requires DPoP-bound tokens.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -497,7 +524,17 @@ paths:
         answers the request.
       security:
         - bearerAuth: []
+        - dpopAuth: []
       parameters:
+        - name: DPoP
+          in: header
+          required: false
+          description: |
+            RFC 9449 DPoP proof for DPoP-bound access tokens. Required when the
+            token has a `cnf.jkt` claim and the Authorization scheme is `DPoP`.
+            The proof must include `htm`, `htu` and the access-token hash `ath`.
+          schema:
+            type: string
         - name: Mcp-Session-Id
           in: header
           required: false
@@ -707,7 +744,15 @@ components:
       description: |
         Short-lived OAuth 2.1 access token bound to a gateway agent identity.
         Tokens are validated for signature, issuer, audience, expiration, and
-        revocation against the active refresh-token family.
+        revocation against the active refresh-token family. DPoP-bound tokens
+        are rejected when presented as plain Bearer.
+    dpopAuth:
+      type: http
+      scheme: dpop
+      bearerFormat: JWT
+      description: |
+        RFC 9449 DPoP-bound access token. The request must carry a matching
+        `DPoP` proof and the access token must contain a `cnf.jkt` claim.
   schemas:
     Problem:
       type: object
@@ -782,6 +827,12 @@ components:
         code_challenge_method:
           type: string
           enum: [S256]
+        dpop_jkt:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: Optional RFC 9449 DPoP key thumbprint binding the authorization code.
         username:
           type: string
           maxLength: 128
@@ -906,14 +957,22 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [none, client_secret_basic, client_secret_post, private_key_jwt]
-          description: Usually only none, because agent clients identify themselves with client_id and prove possession through PKCE. The others are for the clients in GATEWAY_COMPANY_ACCESS.
+            enum: [none, client_secret_basic, client_secret_post, private_key_jwt, tls_client_auth]
+          description: Usually only none, because agent clients identify themselves with client_id and prove possession through PKCE. The others are for confidential clients, GATEWAY_COMPANY_ACCESS or GATEWAY_MTLS_CLIENTS.
         token_endpoint_auth_signing_alg_values_supported:
           type: array
           items:
             type: string
             enum: [ES256, RS256]
           description: Present with private_key_jwt.
+        dpop_signing_alg_values_supported:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [ES256, ES384, ES512, PS256, PS384, PS512, RS256, RS384, RS512, EdDSA]
+          description: Asymmetric JWS algorithms accepted for RFC 9449 DPoP proofs.
       additionalProperties: true
     AuthorizationCodeGrant:
       type: object
@@ -1039,10 +1098,11 @@ components:
         access_token:
           type: string
           minLength: 1
-          description: Short-lived bearer access token for /mcp.
+          description: Short-lived access token for /mcp, optionally DPoP- or certificate-bound.
         token_type:
           type: string
-          const: Bearer
+          enum: [Bearer, DPoP]
+          description: DPoP when the access token is DPoP-bound; otherwise Bearer.
         expires_in:
           type: integer
           minimum: 1

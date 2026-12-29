@@ -3,12 +3,15 @@ package oauth
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +31,8 @@ type Claims struct {
 	AgentID   string `json:"agent_id"`
 	SessionID string `json:"sid"`
 	ClientID  string `json:"client_id"`
+	// Confirmation binds the token to a DPoP key and/or TLS client certificate.
+	Confirmation *Confirmation `json:"cnf,omitempty"`
 }
 
 // Scopes returns the space-delimited scope claim split into tokens.
@@ -45,7 +50,18 @@ type JWTManager struct {
 	issuer     string
 	privateKey ed25519.PrivateKey
 	publicKeys []ed25519.PublicKey // also the one of privateKey
+	nonceKeys  [][]byte
 }
+
+// DPoPNonceManager issues and validates short-lived server nonces for DPoP
+// proofs (RFC 9449 §8/§9). Nonces are derived from the token signing keys so
+// every gateway replica that accepts the same keys also accepts the nonce.
+type DPoPNonceManager interface {
+	DPoPNonce(now time.Time) string
+	ValidDPoPNonce(nonce string, now time.Time) bool
+}
+
+const dpopNonceWindowSeconds = 60
 
 // NewJWTManager constructs an Ed25519 JWT manager from 32-byte seeds. It signs with
 // seed. It also accepts tokens that were signed with the others, so that a key can be
@@ -64,8 +80,53 @@ func NewJWTManager(issuer string, seed []byte, others ...[]byte) (*JWTManager, e
 			manager.privateKey = privateKey
 		}
 		manager.publicKeys = append(manager.publicKeys, privateKey.Public().(ed25519.PublicKey))
+		nonceKey := sha256.Sum256(append([]byte("mcp-oauth21-gateway:dpop-nonce:v1\x00"), seed...))
+		manager.nonceKeys = append(manager.nonceKeys, nonceKey[:])
 	}
 	return manager, nil
+}
+
+// DPoPNonce returns a fresh opaque nonce for the current time window.
+func (m *JWTManager) DPoPNonce(now time.Time) string {
+	window := now.UTC().Unix() / dpopNonceWindowSeconds
+	return nonceForWindow(m.nonceKeys[0], window)
+}
+
+// ValidDPoPNonce checks that a nonce was issued by this manager's signing keys
+// for the current, previous or next 60-second window.
+func (m *JWTManager) ValidDPoPNonce(nonce string, now time.Time) bool {
+	parts := strings.Split(nonce, ".")
+	if len(parts) != 2 {
+		return false
+	}
+	window, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return false
+	}
+	current := now.UTC().Unix() / dpopNonceWindowSeconds
+	if window < current-1 || window > current+1 {
+		return false
+	}
+	got, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	if err != nil || len(got) != sha256.Size {
+		return false
+	}
+	for _, key := range m.nonceKeys {
+		if hmac.Equal(got, nonceMAC(key, window)) {
+			return true
+		}
+	}
+	return false
+}
+
+func nonceForWindow(key []byte, window int64) string {
+	return strconv.FormatInt(window, 10) + "." + base64.RawURLEncoding.EncodeToString(nonceMAC(key, window))
+}
+
+func nonceMAC(key []byte, window int64) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(mac, "dpop-nonce:%d", window)
+	return mac.Sum(nil)
 }
 
 // Issuer returns the configured token issuer.
@@ -176,6 +237,17 @@ func (m *JWTManager) parseVerified(raw string) (Claims, error) {
 	}
 	if claims.IssuedAt <= 0 || claims.ExpiresAt <= claims.IssuedAt {
 		return Claims{}, fmt.Errorf("%w: invalid token timestamps", ErrInvalidToken)
+	}
+	if claims.Confirmation != nil {
+		if claims.Confirmation.JKT == "" && claims.Confirmation.X5TS256 == "" {
+			return Claims{}, fmt.Errorf("%w: empty token confirmation", ErrInvalidToken)
+		}
+		if claims.Confirmation.JKT != "" && !validThumbprint(claims.Confirmation.JKT) {
+			return Claims{}, fmt.Errorf("%w: invalid DPoP confirmation", ErrInvalidToken)
+		}
+		if claims.Confirmation.X5TS256 != "" && !validThumbprint(claims.Confirmation.X5TS256) {
+			return Claims{}, fmt.Errorf("%w: invalid certificate confirmation", ErrInvalidToken)
+		}
 	}
 	return claims, nil
 }

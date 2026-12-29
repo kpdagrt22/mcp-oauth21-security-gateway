@@ -10,7 +10,7 @@
 | `POST` | `/oauth/authorize` | Repeat those checks, verify the approver's sign-in, then return `303` with a single-use code (or `error=access_denied`) |
 | `POST` | `/oauth/token` | `authorization_code` exchange and rotating `refresh_token` grants |
 | `POST` | `/oauth/revoke` | Idempotent refresh-token family revocation (`200` regardless of token state) |
-| `POST` | `/mcp` | Bearer-authenticated, method-allowlisted, policy-enforced MCP JSON-RPC 2.0 proxy. With [several MCP servers](#several-mcp-servers), `/mcp/<name>` for each one instead |
+| `POST` | `/mcp` | Sender-constrained-token-authenticated (`Bearer` or `DPoP`), method-allowlisted, policy-enforced MCP JSON-RPC 2.0 proxy. With [several MCP servers](#several-mcp-servers), `/mcp/<name>` for each one instead. See [Sender-constrained tokens](sender-constrained-tokens.md) |
 | `GET` | `/healthz` | Liveness probe (public listener) — `200 {"status":"ok"}` |
 | `GET` | `/readyz` | Readiness probe (public listener, checks store) — `200 {"status":"ready","checks":{"store":"ok"}}` or `503` |
 | `GET` | `/metrics` | Prometheus exposition on the **dedicated internal listener** only (`GATEWAY_METRICS_ADDR`, default `:9090`); public listener returns `404` |
@@ -37,6 +37,13 @@
 | --- | --- | --- |
 | `GATEWAY_HTTP_ADDR` | `:8080` | Public HTTP listen address (`host:port`, port `1`–`65535`) |
 | `GATEWAY_METRICS_ADDR` | `:9090` | Dedicated internal metrics listener (must differ from `GATEWAY_HTTP_ADDR`) |
+| `GATEWAY_TLS_CERT_FILE` | `""` | PEM server certificate; set with `GATEWAY_TLS_KEY_FILE` to serve HTTPS on the public listener |
+| `GATEWAY_TLS_KEY_FILE` | `""` | PEM private key of the server certificate |
+| `GATEWAY_TLS_CLIENT_CA_FILE` | `""` | PEM CA bundle that verifies TLS client certificates for mTLS (requires the server certificate and key) |
+| `GATEWAY_MTLS_CLIENTS` | `""` | JSON array of `tls_client_auth` clients with `client_id` and `subject`, `dns_names` or `uri_sans` certificate identity; requires the TLS settings above |
+| `GATEWAY_REQUIRE_DPOP` | `false` | Require DPoP-bound access tokens for every client and MCP server |
+| `GATEWAY_REQUIRE_MTLS` | `false` | Require certificate-bound access tokens (a verified TLS client certificate at token issuance and on each `/mcp` request) |
+| `GATEWAY_DPOP_REQUIRE_NONCE` | `false` | Require a server-issued `DPoP-Nonce` in every DPoP proof; clients retry after reading the `DPoP-Nonce` header |
 | `GATEWAY_ENV` | `development` | `development`, `test`, `staging`, `production` |
 | `GATEWAY_SHUTDOWN_TIMEOUT` | `10s` | How long running calls may take to finish when the gateway stops. The three timeout values must satisfy `GATEWAY_UPSTREAM_TIMEOUT` ≤ `GATEWAY_SHUTDOWN_TIMEOUT - 5s` < `terminationGracePeriodSeconds - 5s`: the 5s `preStop` sleep comes out of the Kubernetes grace period, so with the default `30s` grace period the chart leaves at most `25s` for shutdown |
 | `GATEWAY_HTTP_READ_HEADER_TIMEOUT` | `5s` | Maximum time to read request headers |

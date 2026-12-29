@@ -18,6 +18,7 @@ servers: {}
 #    policy: ""         # with --set-file servers.github.policy=github.json
 #    approvedTools: ""  # optional, with --set-file servers.github.approvedTools=...
 #    trialMode: false
+#    requireDPoP: false # or requireMTLS: true; see docs/sender-constrained-tokens.md
 
 # Clients that may connect, with the agent of each one. The client_id is the
 # address of the document in which the client describes itself.
@@ -25,6 +26,7 @@ servers: {}
 clients: []
 #  - client_id: https://claude.ai/oauth/claude-code-client-metadata
 #    agent: support-triage
+#    require_dpop: false  # true makes tokens for this client DPoP-bound
 
 # Lets your identity provider decide who may use which agent, without an approval.
 # It has only hashes, so it does not need a Secret. See "Company access" in docs/reference.md
@@ -62,6 +64,15 @@ serviceAccountAnnotations: {}
 # Any other setting from docs/reference.md
 env:
   GATEWAY_ENV: production
+
+# Direct TLS on the gateway's public listener. Set secretName to a Secret with
+# tls.crt and tls.key. Needed for mTLS certificate-bound tokens, because the
+# gateway itself must verify client certificates (do not terminate TLS at a proxy).
+# For mTLS, set clientCA to true and add ca.crt to the Secret, then configure
+# GATEWAY_MTLS_CLIENTS in env. Probes switch to HTTPS automatically.
+tls:
+  secretName: ""
+  clientCA: false
 
 image:
   repository: ghcr.io/kpdagrt22/mcp-oauth21-security-gateway

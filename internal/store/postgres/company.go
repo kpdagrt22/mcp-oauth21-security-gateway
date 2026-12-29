@@ -14,8 +14,9 @@ func (s *Store) SaveCompanySession(ctx context.Context, session store.RefreshTok
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO oauth_refresh_tokens AS known (
 			token_hash, family_id, client_id, agent_id, subject, audience, scopes,
-			created_at, expires_at, approved_by, approved_at, person_hash
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			created_at, expires_at, approved_by, approved_at, person_hash,
+			dpop_jkt, cert_thumbprint
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (person_hash, client_id, agent_id, audience)
 			WHERE person_hash IS NOT NULL AND revoked_at IS NULL
 		DO UPDATE SET
@@ -27,6 +28,7 @@ func (s *Store) SaveCompanySession(ctx context.Context, session store.RefreshTok
 		session.TokenHash, session.FamilyID, session.ClientID, session.AgentID, session.Subject,
 		session.Audience, session.Scopes, session.CreatedAt.UTC(), session.ExpiresAt.UTC(),
 		nullableString(session.ApprovedBy), zeroTimeAsNull(session.ApprovedAt), session.PersonHash,
+		nullableString(session.DPoPJKT), nullableString(session.CertThumbprint),
 	).Scan(&familyID)
 	return familyID, mapStoreError(err)
 }

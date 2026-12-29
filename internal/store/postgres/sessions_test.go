@@ -95,7 +95,7 @@ func (e *sessionEnv) start(name, agent, client string, at time.Time, refreshes i
 }
 
 func (e *sessionEnv) refresh(ctx context.Context, name string, i int, at time.Time) error {
-	_, err := e.RotateRefreshToken(ctx, hashOf(fmt.Sprint(name, " ", i)), hashOf(fmt.Sprint(name, " ", i+1)), []string{"s"}, at.Add(time.Hour), at)
+	_, err := e.RotateRefreshToken(ctx, hashOf(fmt.Sprint(name, " ", i)), hashOf(fmt.Sprint(name, " ", i+1)), []string{"s"}, "", "", at.Add(time.Hour), at)
 	return err
 }
 

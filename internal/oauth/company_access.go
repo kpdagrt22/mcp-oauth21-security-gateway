@@ -38,8 +38,10 @@ type CompanyAccess struct {
 	// secrets has every client, with the hashes of its secrets. A client without one
 	// signs its requests.
 	secrets map[string][][]byte
-	people  []companyRule
-	keys    *remoteKeys
+	// dpop says which clients require DPoP-bound tokens.
+	dpop   map[string]bool
+	people []companyRule
+	keys   *remoteKeys
 }
 
 // companyRule says which agent somebody acts as. The first one that fits counts.
@@ -64,8 +66,9 @@ func ParseCompanyAccess(raw string) (*CompanyAccess, error) {
 		Tenant      string `json:"tenant"`
 		GroupsClaim string `json:"groups_claim"`
 		Clients     []struct {
-			ID      string   `json:"client_id"`
-			Secrets []string `json:"secrets_sha256"`
+			ID          string   `json:"client_id"`
+			Secrets     []string `json:"secrets_sha256"`
+			RequireDPoP bool     `json:"require_dpop"`
 		} `json:"clients"`
 		People []companyRule `json:"people"`
 	}{GroupsClaim: "groups"}
@@ -90,7 +93,7 @@ func ParseCompanyAccess(raw string) (*CompanyAccess, error) {
 
 	access := &CompanyAccess{
 		issuer: settings.Issuer, tenant: settings.Tenant, groupsClaim: settings.GroupsClaim,
-		secrets: map[string][][]byte{}, people: settings.People,
+		secrets: map[string][][]byte{}, dpop: map[string]bool{}, people: settings.People,
 		keys: issuerKeys(&http.Client{Timeout: companyHTTPTimeout}, settings.Issuer, time.Now),
 	}
 	for i, client := range settings.Clients {
@@ -104,6 +107,7 @@ func ParseCompanyAccess(raw string) (*CompanyAccess, error) {
 			return nil, fmt.Errorf("oauth: company access: client %q needs secrets_sha256, unless its client_id is the https address of its document", client.ID)
 		}
 		access.secrets[client.ID] = nil
+		access.dpop[client.ID] = client.RequireDPoP
 		for _, secret := range client.Secrets {
 			hash, err := hex.DecodeString(secret)
 			if err != nil || len(hash) != sha256.Size {
@@ -173,6 +177,21 @@ func (a *CompanyAccess) secretsOf(clientID string) [][]byte {
 		return nil
 	}
 	return a.secrets[clientID]
+}
+
+func (a *CompanyAccess) knowsClient(clientID string) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.secrets[clientID]
+	return ok
+}
+
+func (a *CompanyAccess) requiresDPoP(clientID string) bool {
+	if a == nil {
+		return false
+	}
+	return a.dpop[clientID]
 }
 
 // Check loads the keys of the provider once, so that the log shows a mistake before
@@ -348,6 +367,10 @@ func (s *Service) companyToken(ctx context.Context, req TokenRequest, proven boo
 	if err != nil {
 		return TokenResponse{}, refuse("invalid_scope", "the agent, the statement and the request have no permission in common, or the request asks for more")
 	}
+	binding, err := s.resolveTokenBinding(ctx, req.Client.ID, address, req.dpop, req.Client.Certificate, "", TokenBinding{})
+	if err != nil {
+		return TokenResponse{}, err
+	}
 
 	first, err := s.useOnce(ctx, statement.claims, now)
 	if err != nil {
@@ -360,6 +383,7 @@ func (s *Service) companyToken(ctx context.Context, req TokenRequest, proven boo
 		ClientID: req.Client.ID, AgentID: agentID, Subject: subject, Audience: address, Scopes: scopes,
 		CreatedAt: now, ExpiresAt: now.Add(s.cfg.AccessTokenTTL),
 		ApprovedBy: who.Name, ApprovedAt: now, PersonHash: statement.personHash,
+		DPoPJKT: binding.DPoPJKT, CertThumbprint: binding.CertThumbprint,
 	})
 	if err != nil {
 		return TokenResponse{}, err
@@ -369,13 +393,13 @@ func (s *Service) companyToken(ctx context.Context, req TokenRequest, proven boo
 	if err := s.auditor.Record(ctx, "oauth.company_access.granted", agentID, record); err != nil {
 		return TokenResponse{}, operationError("audit company access", err)
 	}
-	accessToken, err := s.signAccessToken(now, req.Client.ID, agentID, subject, address, sessionID, scopes)
+	accessToken, err := s.signAccessToken(now, req.Client.ID, agentID, subject, address, sessionID, scopes, binding)
 	if err != nil {
 		return TokenResponse{}, operationError("sign access token", err)
 	}
 	return TokenResponse{
 		AccessToken: accessToken,
-		TokenType:   "Bearer",
+		TokenType:   binding.tokenType(),
 		ExpiresIn:   int64(s.cfg.AccessTokenTTL / time.Second),
 		Scope:       strings.Join(scopes, " "),
 	}, nil

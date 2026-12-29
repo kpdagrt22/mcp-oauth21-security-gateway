@@ -88,6 +88,9 @@ func (s *Store) CreateClient(ctx context.Context, client store.Client) error {
 	if client.CreatedAt.IsZero() {
 		client.CreatedAt = time.Now().UTC()
 	}
+	// Do not mention require_dpop here: older gateway versions share this schema
+	// in rolling upgrades and a new dev/load-test binary may register a client
+	// before the new gateway has applied migration 0008. The default is false.
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO oauth_clients (
 			client_id, client_name, agent_id, redirect_uris,
@@ -96,6 +99,12 @@ func (s *Store) CreateClient(ctx context.Context, client store.Client) error {
 		client.ID, client.Name, client.AgentID, client.RedirectURIs,
 		client.AllowedAudiences, client.AllowedScopes, client.Enabled, client.CreatedAt,
 	)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	if client.RequireDPoP {
+		_, err = s.pool.Exec(ctx, `UPDATE oauth_clients SET require_dpop = TRUE WHERE client_id = $1`, client.ID)
+	}
 	return mapStoreError(err)
 }
 
@@ -104,12 +113,12 @@ func (s *Store) GetClient(ctx context.Context, clientID string) (store.Client, e
 	var client store.Client
 	err := s.pool.QueryRow(ctx, `
 		SELECT client_id, client_name, agent_id, redirect_uris,
-		       allowed_audiences, allowed_scopes, enabled, created_at
+		       allowed_audiences, allowed_scopes, enabled, require_dpop, created_at
 		FROM oauth_clients
 		WHERE client_id = $1`, clientID,
 	).Scan(
 		&client.ID, &client.Name, &client.AgentID, &client.RedirectURIs,
-		&client.AllowedAudiences, &client.AllowedScopes, &client.Enabled, &client.CreatedAt,
+		&client.AllowedAudiences, &client.AllowedScopes, &client.Enabled, &client.RequireDPoP, &client.CreatedAt,
 	)
 	if err != nil {
 		return store.Client{}, mapStoreError(err)
@@ -123,11 +132,12 @@ func (s *Store) CreateAuthCode(ctx context.Context, code store.AuthCode) error {
 		INSERT INTO oauth_auth_codes (
 			code_hash, client_id, agent_id, redirect_uri, audience, scopes,
 			code_challenge, code_challenge_method, family_id,
-			created_at, expires_at, consumed_at, approved_by
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			created_at, expires_at, consumed_at, approved_by, dpop_jkt
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		code.CodeHash, code.ClientID, code.AgentID, code.RedirectURI, code.Audience, code.Scopes,
 		code.CodeChallenge, code.CodeChallengeMethod, nullableString(code.FamilyID),
 		code.CreatedAt, code.ExpiresAt, nullableTime(code.ConsumedAt), nullableString(code.ApprovedBy),
+		nullableString(code.DPoPJKT),
 	)
 	return mapStoreError(err)
 }
@@ -135,7 +145,7 @@ func (s *Store) CreateAuthCode(ctx context.Context, code store.AuthCode) error {
 const authCodeColumns = `
 	code_hash, client_id, agent_id, redirect_uri, audience, scopes,
 	code_challenge, code_challenge_method, COALESCE(family_id, ''),
-	created_at, expires_at, consumed_at, COALESCE(approved_by, '')`
+	created_at, expires_at, consumed_at, COALESCE(approved_by, ''), COALESCE(dpop_jkt, '')`
 
 func scanAuthCode(row pgx.Row) (store.AuthCode, error) {
 	var code store.AuthCode
@@ -143,7 +153,7 @@ func scanAuthCode(row pgx.Row) (store.AuthCode, error) {
 	err := row.Scan(
 		&code.CodeHash, &code.ClientID, &code.AgentID, &code.RedirectURI,
 		&code.Audience, &code.Scopes, &code.CodeChallenge, &code.CodeChallengeMethod,
-		&code.FamilyID, &code.CreatedAt, &code.ExpiresAt, &consumedAt, &code.ApprovedBy,
+		&code.FamilyID, &code.CreatedAt, &code.ExpiresAt, &consumedAt, &code.ApprovedBy, &code.DPoPJKT,
 	)
 	if err != nil {
 		return store.AuthCode{}, err
@@ -218,12 +228,14 @@ func insertRefreshToken(ctx context.Context, db execer, token store.RefreshToken
 	_, err := db.Exec(ctx, `
 		INSERT INTO oauth_refresh_tokens (
 			token_hash, family_id, client_id, agent_id, subject, audience, scopes,
-			created_at, expires_at, revoked_at, replaced_by_hash, approved_by, approved_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			created_at, expires_at, revoked_at, replaced_by_hash, approved_by, approved_at,
+			dpop_jkt, cert_thumbprint
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 		token.TokenHash, token.FamilyID, token.ClientID, token.AgentID, token.Subject,
 		token.Audience, token.Scopes, token.CreatedAt, token.ExpiresAt,
 		nullableTime(token.RevokedAt), nullableBytes(token.ReplacedByHash),
 		nullableString(token.ApprovedBy), zeroTimeAsNull(token.ApprovedAt),
+		nullableString(token.DPoPJKT), nullableString(token.CertThumbprint),
 	)
 	return mapStoreError(err)
 }
@@ -231,7 +243,7 @@ func insertRefreshToken(ctx context.Context, db execer, token store.RefreshToken
 const refreshColumns = `
 	token_hash, family_id, client_id, agent_id, subject, audience, scopes,
 	created_at, expires_at, revoked_at, COALESCE(replaced_by_hash, ''::bytea),
-	COALESCE(approved_by, ''), approved_at`
+	COALESCE(approved_by, ''), approved_at, COALESCE(dpop_jkt, ''), COALESCE(cert_thumbprint, '')`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -244,6 +256,7 @@ func scanRefreshToken(row rowScanner) (store.RefreshToken, error) {
 		&token.TokenHash, &token.FamilyID, &token.ClientID, &token.AgentID,
 		&token.Subject, &token.Audience, &token.Scopes, &token.CreatedAt, &token.ExpiresAt,
 		&revokedAt, &token.ReplacedByHash, &token.ApprovedBy, &approvedAt,
+		&token.DPoPJKT, &token.CertThumbprint,
 	)
 	if err != nil {
 		return store.RefreshToken{}, err
@@ -272,7 +285,7 @@ func (s *Store) GetRefreshToken(ctx context.Context, tokenHash []byte) (store.Re
 // RotateRefreshToken atomically rotates a refresh token within its family.
 // Reuse of a rotated or revoked token returns the old record with
 // store.ErrRefreshTokenReuse so the caller can revoke the whole family.
-func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, expiresAt, now time.Time) (store.RefreshToken, error) {
+func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, dpopJKT, certThumbprint string, expiresAt, now time.Time) (store.RefreshToken, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return store.RefreshToken{}, fmt.Errorf("begin refresh rotation transaction: %w", err)
@@ -292,17 +305,19 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte,
 	}
 
 	replacement := store.RefreshToken{
-		TokenHash:  newHash,
-		FamilyID:   old.FamilyID,
-		ClientID:   old.ClientID,
-		AgentID:    old.AgentID,
-		Subject:    old.Subject,
-		Audience:   old.Audience,
-		Scopes:     scopes,
-		CreatedAt:  now.UTC(),
-		ExpiresAt:  expiresAt.UTC(),
-		ApprovedBy: old.ApprovedBy,
-		ApprovedAt: old.ApprovedAt,
+		TokenHash:      newHash,
+		FamilyID:       old.FamilyID,
+		ClientID:       old.ClientID,
+		AgentID:        old.AgentID,
+		Subject:        old.Subject,
+		Audience:       old.Audience,
+		Scopes:         scopes,
+		CreatedAt:      now.UTC(),
+		ExpiresAt:      expiresAt.UTC(),
+		ApprovedBy:     old.ApprovedBy,
+		ApprovedAt:     old.ApprovedAt,
+		DPoPJKT:        dpopJKT,
+		CertThumbprint: certThumbprint,
 	}
 	if err := insertRefreshToken(ctx, tx, replacement); err != nil {
 		return store.RefreshToken{}, err

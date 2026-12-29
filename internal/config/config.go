@@ -17,6 +17,13 @@ import (
 const (
 	envHTTPAddr             = "GATEWAY_HTTP_ADDR"
 	envEnvironment          = "GATEWAY_ENV"
+	envTLSCertFile          = "GATEWAY_TLS_CERT_FILE"
+	envTLSKeyFile           = "GATEWAY_TLS_KEY_FILE"
+	envTLSClientCAFile      = "GATEWAY_TLS_CLIENT_CA_FILE"
+	envMTLSClientAuth       = "GATEWAY_MTLS_CLIENTS"
+	envRequireDPoP          = "GATEWAY_REQUIRE_DPOP"
+	envRequireMTLS          = "GATEWAY_REQUIRE_MTLS"
+	envRequireDPoPNonce     = "GATEWAY_DPOP_REQUIRE_NONCE"
 	envShutdownTimeout      = "GATEWAY_SHUTDOWN_TIMEOUT"
 	envHTTPReadHeader       = "GATEWAY_HTTP_READ_HEADER_TIMEOUT"
 	envHTTPReadTimeout      = "GATEWAY_HTTP_READ_TIMEOUT"
@@ -81,6 +88,18 @@ type Config struct {
 	Environment     string
 	ShutdownTimeout time.Duration
 	HTTP            HTTPConfig
+	// TLSCertFile and TLSKeyFile enable HTTPS on the public listener.
+	TLSCertFile string
+	TLSKeyFile  string
+	// TLSClientCAFile enables verified TLS client certificates for mTLS.
+	TLSClientCAFile string
+	// MTLSClientAuth is the JSON list of mTLS clients and certificate identities.
+	MTLSClientAuth string
+	// RequireDPoP and RequireMTLS require sender-constrained tokens globally.
+	RequireDPoP bool
+	RequireMTLS bool
+	// RequireDPoPNonce requires DPoP proofs to carry a server-issued nonce.
+	RequireDPoPNonce bool
 
 	MetricsAddr     string
 	OTELEndpoint    string
@@ -186,6 +205,10 @@ func load(lookup lookupFunc) (Config, error) {
 	}
 	setString(envHTTPAddr, &cfg.HTTPAddr)
 	setString(envEnvironment, &cfg.Environment)
+	setString(envTLSCertFile, &cfg.TLSCertFile)
+	setString(envTLSKeyFile, &cfg.TLSKeyFile)
+	setString(envTLSClientCAFile, &cfg.TLSClientCAFile)
+	setString(envMTLSClientAuth, &cfg.MTLSClientAuth)
 	setString(envMetricsAddr, &cfg.MetricsAddr)
 	setString(envOTELEndpoint, &cfg.OTELEndpoint)
 	setString(envOTELServiceName, &cfg.OTELServiceName)
@@ -236,6 +259,9 @@ func load(lookup lookupFunc) (Config, error) {
 	cfg.AccessTokenTTL = durationFromLookup(lookup, envAccessTokenTTL, cfg.AccessTokenTTL, &errs)
 	cfg.RefreshTokenTTL = durationFromLookup(lookup, envRefreshTokenTTL, cfg.RefreshTokenTTL, &errs)
 	cfg.TrialMode = boolFromLookup(lookup, envTrialMode, &errs)
+	cfg.RequireDPoP = boolFromLookup(lookup, envRequireDPoP, &errs)
+	cfg.RequireMTLS = boolFromLookup(lookup, envRequireMTLS, &errs)
+	cfg.RequireDPoPNonce = boolFromLookup(lookup, envRequireDPoPNonce, &errs)
 	cfg.MaxRequestBytes = int64FromLookup(lookup, envMaxRequestBytes, cfg.MaxRequestBytes, &errs)
 
 	if err := cfg.Validate(); err != nil {
@@ -327,6 +353,15 @@ func (c Config) Validate() error {
 	}
 	if err := validateHTTPAddr(c.MetricsAddr); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", envMetricsAddr, err))
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		errs = append(errs, fmt.Errorf("%s and %s must be set together", envTLSCertFile, envTLSKeyFile))
+	}
+	if c.TLSClientCAFile != "" && c.TLSCertFile == "" {
+		errs = append(errs, fmt.Errorf("%s requires %s and %s", envTLSClientCAFile, envTLSCertFile, envTLSKeyFile))
+	}
+	if c.MTLSClientAuth != "" && (c.TLSCertFile == "" || c.TLSClientCAFile == "") {
+		errs = append(errs, fmt.Errorf("%s requires %s, %s and %s", envMTLSClientAuth, envTLSCertFile, envTLSKeyFile, envTLSClientCAFile))
 	}
 	if c.MetricsAddr != "" && c.MetricsAddr == c.HTTPAddr {
 		errs = append(errs, fmt.Errorf("%s must differ from %s so metrics stay on a dedicated listener", envMetricsAddr, envHTTPAddr))

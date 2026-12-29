@@ -77,6 +77,7 @@ Tools are denied unless a rule allows them, and a matching deny always wins. Thi
 
 - **A person approves each agent.** Nobody gets a token until a listed approver signs in and approves that agent, with their [company login](docs/reference.md#company-login) (OpenID Connect) or a password. Or let your identity provider decide who may use which agent, with [company access](docs/reference.md#company-access) (Enterprise-Managed Authorization).
 - **Tokens bound to one agent and one server.** OAuth 2.1 with PKCE `S256`, RFC 8707 audience checks and Ed25519-signed JWTs that expire after 15 minutes.
+- **Sender-constrained tokens for high-assurance clients.** Optional DPoP (RFC 9449) and mTLS certificate-bound tokens (RFC 8705), per client, per MCP server or globally, so a stolen token cannot be replayed without the client's key or certificate. See [Sender-constrained tokens](docs/sender-constrained-tokens.md).
 - **Stolen refresh tokens stop working.** Every refresh rotates the token. Reusing an old one revokes the whole session, including access tokens already issued.
 - **An emergency stop.** [One command](docs/runbook.md) ends the sessions of an agent at once, including access tokens already issued.
 - **Works with existing MCP clients.** Claude Code and the official TypeScript SDK find the sign-in page and connect. See [Connect an MCP client](docs/connect-a-client.md).
@@ -101,6 +102,7 @@ Need more than this? See [how it compares with other MCP gateways](docs/comparis
 
 - [The first two weeks: from a trial to full protection](docs/first-two-weeks.md)
 - [Connect an MCP client](docs/connect-a-client.md)
+- [Sender-constrained tokens: DPoP and mTLS](docs/sender-constrained-tokens.md)
 - [The gateway and the OWASP MCP Top 10](docs/owasp-mcp-top-10.md): each risk, the test for each protection, and what is not covered
 - [How fast is the gateway?](docs/performance.md), and how to measure it
 - [Architecture and threat model](docs/architecture.md), with the decision records

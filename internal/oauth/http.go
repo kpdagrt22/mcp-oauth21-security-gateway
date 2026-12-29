@@ -143,7 +143,19 @@ func authorizeRequest(form url.Values) AuthorizeRequest {
 		CodeChallenge:       form.Get("code_challenge"),
 		CodeChallengeMethod: form.Get("code_challenge_method"),
 		Resource:            form.Get("resource"),
+		DPoPJKT:             form.Get("dpop_jkt"),
 	}
+}
+
+func singleDPoPProof(r *http.Request) (string, error) {
+	values := r.Header.Values(DPoPHeader)
+	if len(values) == 0 {
+		return "", nil
+	}
+	if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+		return "", oauthError("invalid_dpop_proof", "exactly one DPoP header is allowed")
+	}
+	return strings.TrimSpace(values[0]), nil
 }
 
 // HandleToken processes all grants.
@@ -158,6 +170,11 @@ func (h *Handler) HandleToken(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	dpopProof, err := singleDPoPProof(r)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	response, err := h.svc.Token(r.Context(), TokenRequest{
 		GrantType:    form.Get("grant_type"),
 		Code:         form.Get("code"),
@@ -168,6 +185,7 @@ func (h *Handler) HandleToken(w http.ResponseWriter, r *http.Request) {
 		Resource:     form.Get("resource"),
 		RefreshToken: form.Get("refresh_token"),
 		Scope:        form.Get("scope"),
+		DPoPProof:    dpopProof,
 	})
 	if err != nil {
 		h.writeClientError(w, r, err)
@@ -225,6 +243,13 @@ func (h *Handler) writeClientError(w http.ResponseWriter, r *http.Request, err e
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var nonceErr *DPoPNonceError
+	if errors.As(err, &nonceErr) {
+		w.Header().Set("DPoP-Nonce", nonceErr.Nonce)
+		w.Header().Set("Cache-Control", "no-store")
+		problem.WriteOAuth(w, http.StatusBadRequest, "use_dpop_nonce", "a DPoP nonce is required; retry with the DPoP-Nonce header value")
+		return
+	}
 	var oauthErr *OAuthError
 	if errors.As(err, &oauthErr) {
 		if oauthErr.Code == codeUnavailable {

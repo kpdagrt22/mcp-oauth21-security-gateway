@@ -20,6 +20,7 @@ var migrationSteps = []migrationStep{
 	{version: 5, name: "0005_listed_clients"},
 	{version: 6, name: "0006_rate_limits"},
 	{version: 7, name: "0007_company_access"},
+	{version: 8, name: "0008_token_binding"},
 }
 
 func loadMigrationSQL(direction string, version int) (string, error) {

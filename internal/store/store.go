@@ -41,7 +41,7 @@ type OAuthStore interface {
 
 	CreateRefreshToken(ctx context.Context, token RefreshToken) error
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (RefreshToken, error)
-	RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, expiresAt, now time.Time) (RefreshToken, error)
+	RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, scopes []string, dpopJKT, certThumbprint string, expiresAt, now time.Time) (RefreshToken, error)
 	RevokeTokenFamily(ctx context.Context, familyID string, now time.Time) error
 	IsTokenFamilyActive(ctx context.Context, familyID string, now time.Time) (bool, error)
 
@@ -97,7 +97,9 @@ type Client struct {
 	AllowedAudiences []string
 	AllowedScopes    []string
 	Enabled          bool
-	CreatedAt        time.Time
+	// RequireDPoP requires DPoP-bound access tokens for this client.
+	RequireDPoP bool
+	CreatedAt   time.Time
 }
 
 // AuthCode is the server-side record for a single-use authorization code.
@@ -111,11 +113,13 @@ type AuthCode struct {
 	Scopes              []string
 	CodeChallenge       string
 	CodeChallengeMethod string
-	FamilyID            string
-	ApprovedBy          string // empty before version 0.3.0
-	CreatedAt           time.Time
-	ExpiresAt           time.Time
-	ConsumedAt          *time.Time
+	// DPoPJKT, when set, binds the code to a DPoP key before the token request.
+	DPoPJKT    string
+	FamilyID   string
+	ApprovedBy string // empty before version 0.3.0
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	ConsumedAt *time.Time
 }
 
 // RefreshToken is the server-side record for an opaque refresh token.
@@ -135,6 +139,10 @@ type RefreshToken struct {
 	// The approval that started the session, empty before version 0.3.0
 	ApprovedBy string
 	ApprovedAt time.Time
+	// DPoPJKT and CertThumbprint bind the token family to a DPoP key and/or
+	// TLS client certificate. Empty means that the session is unbound.
+	DPoPJKT        string
+	CertThumbprint string
 	// PersonHash is only set in sessions that the company's identity provider allowed,
 	// without an approval. Nobody knows a token that fits TokenHash then.
 	PersonHash []byte

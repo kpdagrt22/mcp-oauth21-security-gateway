@@ -37,7 +37,10 @@ func loadMCPServers(cfg config.Config, logger *slog.Logger) ([]server.MCPServer,
 }
 
 func loadMCPServer(audience string, setting config.MCPServer, logger *slog.Logger) (server.MCPServer, error) {
-	mcpServer := server.MCPServer{Name: setting.Name, Address: audience, TrialMode: setting.TrialMode}
+	mcpServer := server.MCPServer{
+		Name: setting.Name, Address: audience, TrialMode: setting.TrialMode,
+		RequireDPoP: setting.RequireDPoP, RequireMTLS: setting.RequireMTLS,
+	}
 	if setting.Name != "" {
 		mcpServer.Address = strings.TrimRight(audience, "/") + "/" + setting.Name
 		logger = logger.With("server", setting.Name)

@@ -80,6 +80,13 @@ func TestLoadOverrides(t *testing.T) {
 	env[envAuthCodeTTL] = "2m"
 	env[envAccessTokenTTL] = "10m"
 	env[envRefreshTokenTTL] = "24h"
+	env[envTLSCertFile] = " /etc/gateway/tls.crt "
+	env[envTLSKeyFile] = " /etc/gateway/tls.key "
+	env[envTLSClientCAFile] = " /etc/gateway/client-ca.crt "
+	env[envMTLSClientAuth] = ` [{"client_id":"client-1","subject":"CN=client-1"}] `
+	env[envRequireDPoP] = "true"
+	env[envRequireMTLS] = "true"
+	env[envRequireDPoPNonce] = "true"
 
 	got, err := load(mapLookup(env))
 	if err != nil {
@@ -116,6 +123,14 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if got.AuthCodeTTL != 2*time.Minute || got.AccessTokenTTL != 10*time.Minute || got.RefreshTokenTTL != 24*time.Hour {
 		t.Errorf("token TTLs = %s/%s/%s", got.AuthCodeTTL, got.AccessTokenTTL, got.RefreshTokenTTL)
+	}
+	if got.TLSCertFile != "/etc/gateway/tls.crt" || got.TLSKeyFile != "/etc/gateway/tls.key" ||
+		got.TLSClientCAFile != "/etc/gateway/client-ca.crt" ||
+		got.MTLSClientAuth != `[{"client_id":"client-1","subject":"CN=client-1"}]` {
+		t.Errorf("TLS/mTLS config = %+v", got)
+	}
+	if !got.RequireDPoP || !got.RequireMTLS || !got.RequireDPoPNonce {
+		t.Errorf("sender-constraint requirements = DPoP:%v mTLS:%v nonce:%v, want all true", got.RequireDPoP, got.RequireMTLS, got.RequireDPoPNonce)
 	}
 }
 
@@ -156,6 +171,13 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "auth code TTL too short", env: map[string]string{envAuthCodeTTL: "500ms"}, wantErr: envAuthCodeTTL},
 		{name: "access token TTL too short", env: map[string]string{envAccessTokenTTL: "500ms"}, wantErr: envAccessTokenTTL},
 		{name: "refresh token TTL too short", env: map[string]string{envRefreshTokenTTL: "500ms"}, wantErr: envRefreshTokenTTL},
+		{name: "TLS cert without key", env: map[string]string{envTLSCertFile: "cert.pem"}, wantErr: envTLSCertFile},
+		{name: "TLS key without cert", env: map[string]string{envTLSKeyFile: "key.pem"}, wantErr: envTLSCertFile},
+		{name: "TLS client CA without TLS", env: map[string]string{envTLSClientCAFile: "ca.pem"}, wantErr: envTLSClientCAFile},
+		{name: "mTLS clients without TLS", env: map[string]string{envMTLSClientAuth: `[{"client_id":"c","subject":"CN=c"}]`}, wantErr: envMTLSClientAuth},
+		{name: "require DPoP misspelled", env: map[string]string{envRequireDPoP: "yes"}, wantErr: envRequireDPoP},
+		{name: "require mTLS misspelled", env: map[string]string{envRequireMTLS: "1"}, wantErr: envRequireMTLS},
+		{name: "require DPoP nonce misspelled", env: map[string]string{envRequireDPoPNonce: "on"}, wantErr: envRequireDPoPNonce},
 		{name: "trace key ID empty", env: map[string]string{envTraceKeyID: ""}, wantErr: envTraceKeyID},
 		{name: "JWT key wrong base64", env: map[string]string{envJWTPrivateKey: "!!!"}, wantErr: envJWTPrivateKey},
 		{name: "JWT key wrong length", env: map[string]string{envJWTPrivateKey: base64.RawURLEncoding.EncodeToString([]byte("short"))}, wantErr: envJWTPrivateKey},

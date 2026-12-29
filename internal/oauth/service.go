@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -38,6 +39,22 @@ type ServiceConfig struct {
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 	AuthCodeTTL     time.Duration
+	// RequireDPoP makes every token issued by this service DPoP-bound.
+	RequireDPoP bool
+	// RequireMTLS makes every token issued by this service certificate-bound.
+	RequireMTLS bool
+	// RequireDPoPNonce makes DPoP proofs include a server-issued nonce.
+	RequireDPoPNonce bool
+}
+
+// DPoPNonceError tells a client to retry with the server nonce in the
+// DPoP-Nonce response header (RFC 9449 use_dpop_nonce).
+type DPoPNonceError struct {
+	Nonce string
+}
+
+func (e *DPoPNonceError) Error() string {
+	return "oauth: use_dpop_nonce"
 }
 
 // Resource is an MCP server at the gateway. A token is valid for only one.
@@ -49,6 +66,10 @@ type Resource struct {
 	// TrialMode puts a warning on the approval page, because the agent can do
 	// more than the permissions there say.
 	TrialMode bool
+	// RequireDPoP requires DPoP-bound tokens for this MCP server.
+	RequireDPoP bool
+	// RequireMTLS requires certificate-bound tokens for this MCP server.
+	RequireMTLS bool
 }
 
 // ServiceDependencies are the collaborators required by Service.
@@ -63,7 +84,9 @@ type ServiceDependencies struct {
 	Clients *ListedClients
 	// Access is nil if every person needs an approval. Its signing clients must be
 	// among Clients.
-	Access    *CompanyAccess
+	Access *CompanyAccess
+	// MTLS configures tls_client_auth clients. Nil disables mTLS client auth.
+	MTLS      *MTLSClientAuth
 	Auditor   Auditor
 	Logger    *slog.Logger
 	Telemetry *observability.Telemetry
@@ -96,6 +119,7 @@ type Service struct {
 	company   *CompanySignIn
 	clients   *ListedClients
 	access    *CompanyAccess
+	mtls      *MTLSClientAuth
 	auditor   Auditor
 	logger    *slog.Logger
 	telemetry *observability.Telemetry
@@ -155,6 +179,7 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 		company:   deps.Company,
 		clients:   deps.Clients,
 		access:    deps.Access,
+		mtls:      deps.MTLS,
 		auditor:   deps.Auditor,
 		logger:    logger,
 		telemetry: deps.Telemetry,
@@ -174,8 +199,11 @@ type AuthorizeRequest struct {
 	CodeChallenge       string
 	CodeChallengeMethod string
 	Resource            string
-	Username            string
-	Password            string
+	// DPoPJKT optionally binds the authorization code to a DPoP key before the
+	// token request (RFC 9449 §10).
+	DPoPJKT  string
+	Username string
+	Password string
 }
 
 // AuthorizeResult is returned after a successful authorization request.
@@ -337,6 +365,7 @@ func (s *Service) authorize(ctx context.Context, req AuthorizeRequest, signIn fu
 		Scopes:              valid.scopes,
 		CodeChallenge:       req.CodeChallenge,
 		CodeChallengeMethod: pkceMethodS256,
+		DPoPJKT:             req.DPoPJKT,
 		ApprovedBy:          approver,
 		CreatedAt:           now,
 		ExpiresAt:           now.Add(s.cfg.AuthCodeTTL),
@@ -426,6 +455,9 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 	if req.CodeChallengeMethod != pkceMethodS256 || !ValidCodeChallenge(req.CodeChallenge) {
 		return validatedAuthorization{}, oauthError("invalid_request", "PKCE S256 code_challenge is required")
 	}
+	if req.DPoPJKT != "" && !validThumbprint(req.DPoPJKT) {
+		return validatedAuthorization{}, oauthError("invalid_request", "dpop_jkt must be a base64url SHA-256 JWK thumbprint")
+	}
 	if strings.TrimSpace(req.Resource) == "" {
 		return validatedAuthorization{}, oauthError("invalid_target", "resource is required")
 	}
@@ -507,6 +539,7 @@ func (s *Service) loadClient(ctx context.Context, clientID, address string) (sto
 		AllowedAudiences: []string{address},
 		AllowedScopes:    scopes,
 		Enabled:          true,
+		RequireDPoP:      listed.requireDPoP,
 	}, nil
 }
 
@@ -547,6 +580,11 @@ type TokenRequest struct {
 	Resource     string
 	RefreshToken string
 	Scope        string
+	// DPoPProof is the raw DPoP proof header of the token request.
+	DPoPProof string
+
+	// dpop is the verified proof of this request.
+	dpop *DPoPProof
 }
 
 // TokenResponse is the OAuth 2.1 token response.
@@ -579,6 +617,24 @@ func (s *Service) Token(ctx context.Context, req TokenRequest) (_ TokenResponse,
 		}
 	}()
 
+	if req.DPoPProof != "" {
+		now := s.now().UTC()
+		proof, verifyErr := VerifyDPoPProof(req.DPoPProof, http.MethodPost, s.tokenEndpoint(), now)
+		if verifyErr != nil {
+			return TokenResponse{}, dpopOAuthError()
+		}
+		if s.cfg.RequireDPoPNonce && (proof.Nonce == "" || !s.jwt.ValidDPoPNonce(proof.Nonce, now)) {
+			return TokenResponse{}, &DPoPNonceError{Nonce: s.jwt.DPoPNonce(now)}
+		}
+		first, storeErr := s.store.UseOnce(ctx, DPoPReplayHash(proof.JKT, proof.JTI), now.Add(2*dpopMaxAge), now)
+		if storeErr != nil {
+			return TokenResponse{}, operationError("remember DPoP proof", storeErr)
+		}
+		if !first {
+			return TokenResponse{}, oauthError("invalid_dpop_proof", "the DPoP proof was already used")
+		}
+		req.dpop = &proof
+	}
 	clientID, proven, err := s.authenticateClient(ctx, req.Client)
 	if err != nil {
 		return TokenResponse{}, err
@@ -646,6 +702,10 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 			return TokenResponse{}, oauthError("invalid_grant", "authorization code scope is no longer allowed")
 		}
 	}
+	binding, err := s.resolveTokenBinding(ctx, code.ClientID, code.Audience, req.dpop, req.Client.Certificate, code.DPoPJKT, TokenBinding{})
+	if err != nil {
+		return TokenResponse{}, err
+	}
 
 	familyID, err := store.NewID()
 	if err != nil {
@@ -656,17 +716,19 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 		return TokenResponse{}, operationError("generate refresh token", err)
 	}
 	consumed, err := s.store.ConsumeAuthCode(ctx, codeHash, store.RefreshToken{
-		TokenHash:  hashOpaqueToken(rawRefresh),
-		FamilyID:   familyID,
-		ClientID:   code.ClientID,
-		AgentID:    code.AgentID,
-		Subject:    subject,
-		Audience:   code.Audience,
-		Scopes:     cloneStrings(code.Scopes),
-		CreatedAt:  now,
-		ExpiresAt:  now.Add(s.cfg.RefreshTokenTTL),
-		ApprovedBy: code.ApprovedBy,
-		ApprovedAt: code.CreatedAt,
+		TokenHash:      hashOpaqueToken(rawRefresh),
+		FamilyID:       familyID,
+		ClientID:       code.ClientID,
+		AgentID:        code.AgentID,
+		Subject:        subject,
+		Audience:       code.Audience,
+		Scopes:         cloneStrings(code.Scopes),
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(s.cfg.RefreshTokenTTL),
+		ApprovedBy:     code.ApprovedBy,
+		ApprovedAt:     code.CreatedAt,
+		DPoPJKT:        binding.DPoPJKT,
+		CertThumbprint: binding.CertThumbprint,
 	}, now)
 	if err != nil {
 		switch {
@@ -684,7 +746,7 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 		}
 	}
 
-	accessToken, err := s.signAccessToken(now, consumed.ClientID, consumed.AgentID, subject, consumed.Audience, consumed.FamilyID, consumed.Scopes)
+	accessToken, err := s.signAccessToken(now, consumed.ClientID, consumed.AgentID, subject, consumed.Audience, consumed.FamilyID, consumed.Scopes, binding)
 	if err != nil {
 		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", consumed.FamilyID, consumed.AgentID, now, map[string]any{
 			"client_id":  consumed.ClientID,
@@ -696,7 +758,7 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 
 	return TokenResponse{
 		AccessToken:  accessToken,
-		TokenType:    "Bearer",
+		TokenType:    binding.tokenType(),
 		ExpiresIn:    int64(s.cfg.AccessTokenTTL / time.Second),
 		RefreshToken: rawRefresh,
 		Scope:        strings.Join(consumed.Scopes, " "),
@@ -746,13 +808,18 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	binding, err := s.resolveTokenBinding(ctx, existing.ClientID, existing.Audience, req.dpop, req.Client.Certificate, "",
+		TokenBinding{DPoPJKT: existing.DPoPJKT, CertThumbprint: existing.CertThumbprint})
+	if err != nil {
+		return TokenResponse{}, err
+	}
 
 	rawRefresh, err := s.newOpaqueToken()
 	if err != nil {
 		return TokenResponse{}, operationError("generate refresh token", err)
 	}
 	newHash := hashOpaqueToken(rawRefresh)
-	rotated, err := s.store.RotateRefreshToken(ctx, oldHash, newHash, grantedScopes, now.Add(s.cfg.RefreshTokenTTL), now)
+	rotated, err := s.store.RotateRefreshToken(ctx, oldHash, newHash, grantedScopes, binding.DPoPJKT, binding.CertThumbprint, now.Add(s.cfg.RefreshTokenTTL), now)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrRefreshTokenReuse):
@@ -770,7 +837,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 		}
 	}
 
-	accessToken, err := s.signAccessToken(now, rotated.ClientID, rotated.AgentID, rotated.Subject, rotated.Audience, rotated.FamilyID, rotated.Scopes)
+	accessToken, err := s.signAccessToken(now, rotated.ClientID, rotated.AgentID, rotated.Subject, rotated.Audience, rotated.FamilyID, rotated.Scopes, binding)
 	if err != nil {
 		s.revokeFamilyAndAudit(ctx, "oauth.token.cleanup", rotated.FamilyID, rotated.AgentID, now, map[string]any{
 			"client_id":  rotated.ClientID,
@@ -782,7 +849,7 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 
 	return TokenResponse{
 		AccessToken:  accessToken,
-		TokenType:    "Bearer",
+		TokenType:    binding.tokenType(),
 		ExpiresIn:    int64(s.cfg.AccessTokenTTL / time.Second),
 		RefreshToken: rawRefresh,
 		Scope:        strings.Join(rotated.Scopes, " "),
@@ -864,6 +931,7 @@ type MetadataResponse struct {
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 	TokenEndpointAuthAlgsSupported    []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
+	DPoPSigningAlgValuesSupported     []string `json:"dpop_signing_alg_values_supported,omitempty"`
 	GrantProfilesSupported            []string `json:"authorization_grant_profiles_supported,omitempty"`
 	AuthorizationResponseIssSupported bool     `json:"authorization_response_iss_parameter_supported"`
 	ClientDocumentsSupported          bool     `json:"client_id_metadata_document_supported,omitempty"`
@@ -881,8 +949,12 @@ func (s *Service) Metadata() MetadataResponse {
 		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
 		CodeChallengeMethodsSupported:     []string{"S256"},
 		TokenEndpointAuthMethodsSupported: []string{"none"},
+		DPoPSigningAlgValuesSupported:     DPoPSigningAlgorithms(),
 		AuthorizationResponseIssSupported: true,
 		ClientDocumentsSupported:          !s.clients.empty(),
+	}
+	if s.mtls != nil && len(s.mtls.byClient) > 0 {
+		metadata.TokenEndpointAuthMethodsSupported = append(metadata.TokenEndpointAuthMethodsSupported, "tls_client_auth")
 	}
 	if s.access == nil {
 		return metadata
@@ -925,24 +997,107 @@ func (s *Service) ProtectedResourceMetadata(path string) (ProtectedResourceMetad
 	return ProtectedResourceMetadata{}, false
 }
 
-func (s *Service) signAccessToken(now time.Time, clientID, agentID, subject, audience, familyID string, scopes []string) (string, error) {
+func (s *Service) signAccessToken(now time.Time, clientID, agentID, subject, audience, familyID string, scopes []string, binding TokenBinding) (string, error) {
 	jti, err := store.NewID()
 	if err != nil {
 		return "", err
 	}
 	claims := Claims{
-		Issuer:    s.cfg.Issuer,
-		Subject:   subject,
-		Audience:  audience,
-		ExpiresAt: now.Add(s.cfg.AccessTokenTTL).Unix(),
-		IssuedAt:  now.Unix(),
-		JWTID:     jti,
-		Scope:     strings.Join(scopes, " "),
-		AgentID:   agentID,
-		SessionID: familyID,
-		ClientID:  clientID,
+		Issuer:       s.cfg.Issuer,
+		Subject:      subject,
+		Audience:     audience,
+		ExpiresAt:    now.Add(s.cfg.AccessTokenTTL).Unix(),
+		IssuedAt:     now.Unix(),
+		JWTID:        jti,
+		Scope:        strings.Join(scopes, " "),
+		AgentID:      agentID,
+		SessionID:    familyID,
+		ClientID:     clientID,
+		Confirmation: binding.confirmation(),
 	}
 	return s.jwt.SignAccessToken(claims)
+}
+
+func (s *Service) tokenEndpoint() string {
+	return strings.TrimRight(s.cfg.Issuer, "/") + "/oauth/token"
+}
+
+// requirements reports whether tokens for this client and MCP server must be
+// DPoP-bound or certificate-bound. Requirements combine service, resource and
+// client settings; a requirement can only make binding stricter.
+func (s *Service) requirements(ctx context.Context, clientID, audience string) (requireDPoP, requireMTLS bool, err error) {
+	resource, ok := s.resources[audience]
+	if !ok {
+		return false, false, oauthError("invalid_target", "the gateway has no MCP server with this address")
+	}
+	clientDPoP, err := s.clientRequiresDPoP(ctx, clientID)
+	if err != nil {
+		return false, false, operationError("load client", err)
+	}
+	return s.cfg.RequireDPoP || resource.RequireDPoP || clientDPoP, s.cfg.RequireMTLS || resource.RequireMTLS, nil
+}
+
+func (s *Service) clientRequiresDPoP(ctx context.Context, clientID string) (bool, error) {
+	if s.access != nil && s.access.knowsClient(clientID) {
+		return s.access.requiresDPoP(clientID), nil
+	}
+	if listed, ok := s.clients.find(clientID); ok {
+		return listed.requireDPoP, nil
+	}
+	client, err := s.store.GetClient(ctx, clientID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return client.RequireDPoP, nil
+}
+
+// resolveTokenBinding enforces DPoP/mTLS requirements and existing session
+// bindings, and returns the binding for the tokens being issued.
+func (s *Service) resolveTokenBinding(ctx context.Context, clientID, audience string, proof *DPoPProof, cert *ClientCertificate, codeDPoPJKT string, existing TokenBinding) (TokenBinding, error) {
+	requireDPoP, requireMTLS, err := s.requirements(ctx, clientID, audience)
+	if err != nil {
+		return TokenBinding{}, err
+	}
+	if codeDPoPJKT != "" && (proof == nil || proof.JKT != codeDPoPJKT) {
+		return TokenBinding{}, oauthError("invalid_dpop_proof", "the DPoP proof does not match the key bound to the authorization code")
+	}
+	if existing.DPoPJKT != "" && (proof == nil || proof.JKT != existing.DPoPJKT) {
+		return TokenBinding{}, oauthError("invalid_dpop_proof", "the DPoP proof does not match the key bound to this session")
+	}
+	if existing.CertThumbprint != "" && (cert == nil || cert.Thumbprint != existing.CertThumbprint) {
+		return TokenBinding{}, oauthError("invalid_grant", "the TLS client certificate does not match the one bound to this session")
+	}
+	if requireDPoP && proof == nil {
+		return TokenBinding{}, oauthError("invalid_dpop_proof", "a DPoP proof is required for this client or MCP server")
+	}
+	if requireMTLS && cert == nil {
+		return TokenBinding{}, oauthError("invalid_request", "a verified TLS client certificate is required for this client or MCP server")
+	}
+
+	binding := TokenBinding{}
+	if proof != nil {
+		binding.DPoPJKT = proof.JKT
+	}
+	if existing.DPoPJKT != "" {
+		binding.DPoPJKT = existing.DPoPJKT
+	}
+	if cert != nil {
+		binding.CertThumbprint = cert.Thumbprint
+	}
+	if existing.CertThumbprint != "" {
+		binding.CertThumbprint = existing.CertThumbprint
+	}
+	if codeDPoPJKT != "" {
+		binding.DPoPJKT = codeDPoPJKT
+	}
+	return binding, nil
+}
+
+func dpopOAuthError() error {
+	return oauthError("invalid_dpop_proof", "the DPoP proof is missing, malformed, already used, or does not match the request")
 }
 
 func (s *Service) newOpaqueToken() (string, error) {
@@ -1034,6 +1189,10 @@ func cloneStrings(values []string) []string {
 }
 
 func oauthErrorCode(err error) string {
+	var nonceErr *DPoPNonceError
+	if errors.As(err, &nonceErr) {
+		return "use_dpop_nonce"
+	}
 	var oauthErr *OAuthError
 	if errors.As(err, &oauthErr) && oauthErr.Code != "" {
 		return oauthErr.Code
