@@ -23,6 +23,7 @@ type Store struct {
 	refresh     map[string]store.RefreshToken
 	used        map[string]time.Time // signed statements and when they expire
 	auditEvents map[string]store.AuditEvent
+	agents      map[string]store.AgentRegistration
 }
 
 // New returns an initialized in-memory store.
@@ -33,6 +34,7 @@ func New() *Store {
 		refresh:     make(map[string]store.RefreshToken),
 		used:        make(map[string]time.Time),
 		auditEvents: make(map[string]store.AuditEvent),
+		agents:      make(map[string]store.AgentRegistration),
 	}
 }
 

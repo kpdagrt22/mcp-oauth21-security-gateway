@@ -41,6 +41,7 @@ const startupTimeout = 30 * time.Second
 func main() {
 	if len(os.Args) > 1 {
 		commands := map[string]func(args []string, stdout, stderr io.Writer) error{
+			"agents":      agentsCommand,
 			"archive":     archiveCommand,
 			"audit":       auditCommand,
 			"permissions": permissionsCommand,
@@ -239,13 +240,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		})
 	}
 	oauthService, err := oauth.NewService(oauth.ServiceConfig{
-		Issuer:           cfg.OAuthIssuer,
-		AccessTokenTTL:   cfg.AccessTokenTTL,
-		RefreshTokenTTL:  cfg.RefreshTokenTTL,
-		AuthCodeTTL:      cfg.AuthCodeTTL,
-		RequireDPoP:      cfg.RequireDPoP,
-		RequireMTLS:      cfg.RequireMTLS,
-		RequireDPoPNonce: cfg.RequireDPoPNonce,
+		Issuer:                cfg.OAuthIssuer,
+		AccessTokenTTL:        cfg.AccessTokenTTL,
+		RefreshTokenTTL:       cfg.RefreshTokenTTL,
+		AuthCodeTTL:           cfg.AuthCodeTTL,
+		RequireDPoP:           cfg.RequireDPoP,
+		RequireMTLS:           cfg.RequireMTLS,
+		RequireDPoPNonce:      cfg.RequireDPoPNonce,
+		AgentRegistryRequired: cfg.AgentRegistryRequired,
+		AgentAttestation:      cfg.AgentAttestation,
 	}, oauth.ServiceDependencies{
 		Store:     persistence,
 		Resources: resources,
@@ -279,6 +282,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		mcpServer.Auth.WithTelemetry(serverTelemetry)
 		mcpServer.Auth.WithRequiredBinding(mcpServer.RequireDPoP, mcpServer.RequireMTLS)
 		mcpServer.Auth.WithRequiredNonce(cfg.RequireDPoPNonce)
+		mcpServer.Auth.WithAgentRegistry(persistence, cfg.AgentRegistryRequired, cfg.AgentAttestation, auditRecorder)
 		if mcpServer.URL != nil {
 			mcpServer.ToolClient = &tools.Client{
 				HTTP: upstreamClient, URL: mcpServer.URL.String(), Version: version, MaxBytes: cfg.MaxRequestBytes,
@@ -316,6 +320,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		"tls_enabled", cfg.TLSCertFile != "",
 		"require_dpop", cfg.RequireDPoP,
 		"require_mtls", cfg.RequireMTLS,
+		"agent_registry_required", cfg.AgentRegistryRequired,
+		"agent_attestation", cfg.AgentAttestation,
 	)
 
 	for _, mcpServer := range mcpServers {

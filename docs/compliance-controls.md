@@ -37,8 +37,10 @@ Run from the repository root unless noted:
 | `audit_events` table (PostgreSQL) | Append-only encrypted audit records: `event_id`, `agent_id`, `event_type`, `occurred_at`, `key_id`, `wrapped_dek`, `nonce`, `ciphertext`, chain position | `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers; encrypted trace payload; chain verification via `audit -verify` |
 | `oauth_auth_codes`, `oauth_refresh_tokens` | Hashed single-use codes and refresh-token families, client/agent/subject/audience/scopes, approval attribution, optional DPoP/certificate bindings | Hashes only; sessions ended by revoking families; old access tokens checked against active family |
 | `oauth_clients` | Registered clients and agent binding; optional `require_dpop` | Operator-controlled rows in PostgreSQL; no dynamic client registration |
+| `agent_registry` | Registered agent owner/team/environment, allowed scopes/connectors, version/image digest, workload identity/DPoP key/client binding, status and review deadline | CLI-managed (`mcp-gateway agents`); every change writes an encrypted audit event |
 | OAuth events | `oauth.authorize.approved`, `oauth.authorize.sign_in_failed`, `oauth.auth_code.replay`, `oauth.refresh_token.reuse`, `oauth.token.revoked`, `oauth.session.ended`, `oauth.approval.canceled`, `oauth.company_access.granted`, `oauth.company_access.refused`, `oauth.token.cleanup` | Written through the encrypted audit recorder |
-| MCP events | `mcp.tool.completed`, `mcp.tool.denied`, `mcp.tool.would_deny`, `mcp.tool.rate_limited`, `mcp.method.denied`, `mcp.session.refused`, `mcp.tool.changed`, `mcp.instructions.changed` (names as emitted in code) | Redacted arguments; tool/agent/session correlation |
+| MCP events | `mcp.tool.completed`, `mcp.tool.denied`, `mcp.tool.would_deny`, `mcp.tool.rate_limited`, `mcp.method.denied`, `mcp.session.refused`, `mcp.agent.denied`, `mcp.tool.changed`, `mcp.instructions.changed` (names as emitted in code); enforced registry access events include agent version, image digest and verified evidence | Redacted arguments; tool/agent/session correlation |
+| Agent registry events | `agent.registered`, `agent.updated`, `agent.suspended`, `agent.retired` with owner, version, image digest, identities, status, approved_by and reason | CLI-managed; encrypted audit record after every change |
 | Structured logs and OTLP traces | `slog` JSON lines with bounded fields and trace/span IDs; optional OTLP/HTTP; Prometheus on dedicated listener | Tokens/arguments not logged; log retention/access is customer-owned |
 | Source tests | `internal/oauth/*_test.go`, `internal/policy/*_test.go`, `internal/audit/*_test.go`, `internal/server/*_test.go`, `internal/store/postgres/*_test.go`, `internal/contract/contract_test.go` | Reproducible claims; names are cited in the matrix below |
 | Infra/deployment | `deploy/terraform/`, Helm chart, Dockerfile, CI workflows | Customer/operator deploys and monitors; see Project 1/2/3/4 repos for platform controls |
@@ -59,6 +61,7 @@ Status legend: **Implemented** = code/docs/tests in this repository; **Partial**
 | IAM-6 | Company identity-provider login for approvals (OIDC) is secure against forged/replayed tokens and CSRF | `internal/oauth/company.go`, `company_http.go`; `company_test.go`, `keycloak_test.go` | Customer IdP + gateway | Single IdP provider; multi-IdP trust routing is roadmap (#146) | `go test ./internal/oauth/...` (Keycloak service in CI) |
 | IAM-7 | Company access (ID-JAG / Enterprise-Managed Authorization) checks issuer, tenant, audience, client, lifetime, single use, and client proof | `internal/oauth/company_access.go`; `oauth.company_access.granted/refused` events; `company_access_test.go`, `client_auth_test.go` | Customer IdP + gateway | Customer must configure provider policies; multi-provider support (#146) | `go test ./internal/oauth/...` |
 | IAM-8 | Agents cannot impersonate another agent or use sessions from another sign-in | `internal/policy/middleware.go`; `internal/server/sessions.go`; `mcp.session.refused` event; `sessions_test.go`, `middleware_test.go` | Gateway | Multi-tenant row-level isolation is roadmap (#139) | `go test ./internal/server/... ./internal/policy/...` |
+| IAM-9 | Registered agent version/digest/ownership and workload attestation (`client_id`, verified mTLS workload identity, DPoP key); suspended/retired/unregistered/altered agents fail before policy evaluation | `agent_registry` table (migration `0009_agent_registry`), `mcp-gateway agents`, `internal/attestation/`, `internal/oauth/agent_registry.go`, `internal/policy/agents.go`, `internal/server/mcp.go`; events `agent.registered/updated/suspended/retired`, `mcp.agent.denied`, access events include version/digest; tests `internal/attestation/attestation_test.go`, `internal/oauth/agent_registry_test.go`, `internal/policy/agents_test.go`, `cmd/gateway/agents_test.go`; docs `agent-registry.md` | Gateway + customer workload identity issuer/admission for image identity | Running image digest is bound through cluster/workload identity (gateway records/validates metadata, does not inspect Pods); one active identity per agent; connector allowlist enforcement awaits connector registry (#119–#136) | `mcp-gateway agents`; `go test ./internal/attestation/... ./internal/oauth/... ./internal/policy/... ./cmd/gateway/...` |
 
 ### 2. Least privilege, authorization, and data minimization
 
@@ -175,7 +178,6 @@ The following issues track gaps listed in this matrix. Update this section and t
 
 - Connector registry, policy, audit, credential lease, idempotency, approval, masking, SIEM export, admin CLI, access review: [#119](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/119)–[#136](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/136)
 - Per-tenant isolation and RLS: [#139](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/139)
-- Agent registry/workload attestation: [#138](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/138)
 - HSM/FIPS signing: [#143](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/143); KMS-backed signing: [#108](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/108)
 - Secret/credential rotation and emergency revocation runbook: [#142](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/142)
 - Break-glass dual approval: [#144](https://github.com/kpdagrt22/mcp-oauth21-security-gateway/issues/144)
@@ -204,6 +206,7 @@ The following issues track gaps listed in this matrix. Update this section and t
 - [Architecture and threat model](architecture.md)
 - [The gateway and the OWASP MCP Top 10](owasp-mcp-top-10.md)
 - [Sender-constrained tokens (DPoP and mTLS)](sender-constrained-tokens.md)
+- [Agent registry and workload attestation](agent-registry.md)
 - [Runbook: an agent does something wrong](runbook.md)
 - [Security policy](../SECURITY.md)
 - [Check a release](check-a-release.md)

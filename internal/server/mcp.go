@@ -483,6 +483,14 @@ func (s *proxy) record(ctx context.Context, eventType string, principal policy.P
 	if s.Name != "" {
 		traceData["server"] = s.Name
 	}
+	if registration := principal.Registration; registration != nil {
+		traceData["agent_status"] = string(registration.Status)
+		traceData["agent_version"] = registration.Version
+		traceData["agent_image_digest"] = registration.ImageDigest
+		traceData["agent_owner"] = registration.Owner
+		traceData["agent_environment"] = registration.Environment
+		traceData["agent_attestation"] = principal.Attestation
+	}
 	return s.deps.Audit.Record(ctx, eventType, principal.Agent.ID, traceData)
 }
 

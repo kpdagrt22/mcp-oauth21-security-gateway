@@ -371,6 +371,13 @@ func (s *Service) companyToken(ctx context.Context, req TokenRequest, proven boo
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	if err := s.checkAgentRegistry(ctx, agentID, req.Client.ID, req.Client.Certificate, binding, scopes, now); err != nil {
+		var registryErr *OAuthError
+		if errors.As(err, &registryErr) {
+			return TokenResponse{}, refuse(registryErr.Code, registryErr.Description)
+		}
+		return TokenResponse{}, err
+	}
 
 	first, err := s.useOnce(ctx, statement.claims, now)
 	if err != nil {
