@@ -49,6 +49,10 @@ jq 'select(.trace.session_id == "<ID>")' incident.jsonl
 
 The file contains data from the calls, so keep it like the data itself. To be sure that nobody removed a record, [check the audit trail](reference.md#check-that-nothing-is-missing).
 
+## During a dependency outage
+
+If PostgreSQL, KMS, the identity provider, the upstream MCP server or telemetry fails, see [Fail-open and fail-closed behavior](failure-modes.md) for the exact client errors, audit/log signals and operator actions. The short version: authentication, policy, agent registry and audit paths fail closed; shared rate limits degrade to per-replica counting; telemetry can be unavailable without blocking requests.
+
 ## 3. Let it back in
 
 1. Fix the cause: a narrower rule in the [policy](../README.md#the-policy-behind-it), [approved tools](reference.md#approved-tools) if the MCP server changed one, or a new device for the client.

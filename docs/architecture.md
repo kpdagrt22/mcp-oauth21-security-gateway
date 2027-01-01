@@ -67,7 +67,7 @@ flowchart LR
 
 ## Threat Model & Security Guarantees
 
-For a view by risk, with the gaps, see [The gateway and the OWASP MCP Top 10](owasp-mcp-top-10.md).
+For a view by risk, with the gaps, see [The gateway and the OWASP MCP Top 10](owasp-mcp-top-10.md). For what happens when PostgreSQL, KMS, the identity provider, the upstream MCP server or telemetry dependencies fail, see [Fail-open and fail-closed behavior](failure-modes.md).
 
 | Threat | Control | Evidence |
 | --- | --- | --- |
