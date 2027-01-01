@@ -87,6 +87,8 @@ func TestLoadOverrides(t *testing.T) {
 	env[envRequireDPoP] = "true"
 	env[envRequireMTLS] = "true"
 	env[envRequireDPoPNonce] = "true"
+	env[envAgentRegistry] = "true"
+	env[envAgentAttestation] = "client_id,workload_identity"
 
 	got, err := load(mapLookup(env))
 	if err != nil {
@@ -131,6 +133,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if !got.RequireDPoP || !got.RequireMTLS || !got.RequireDPoPNonce {
 		t.Errorf("sender-constraint requirements = DPoP:%v mTLS:%v nonce:%v, want all true", got.RequireDPoP, got.RequireMTLS, got.RequireDPoPNonce)
+	}
+	if !got.AgentRegistryRequired || strings.Join(got.AgentAttestation, ",") != "client_id,workload_identity" {
+		t.Errorf("agent registry config = required:%v attestation:%v", got.AgentRegistryRequired, got.AgentAttestation)
 	}
 }
 
@@ -178,6 +183,10 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "require DPoP misspelled", env: map[string]string{envRequireDPoP: "yes"}, wantErr: envRequireDPoP},
 		{name: "require mTLS misspelled", env: map[string]string{envRequireMTLS: "1"}, wantErr: envRequireMTLS},
 		{name: "require DPoP nonce misspelled", env: map[string]string{envRequireDPoPNonce: "on"}, wantErr: envRequireDPoPNonce},
+		{name: "agent registry misspelled", env: map[string]string{envAgentRegistry: "yes"}, wantErr: envAgentRegistry},
+		{name: "agent attestation empty", env: map[string]string{envAgentAttestation: ""}, wantErr: envAgentAttestation},
+		{name: "agent attestation unknown", env: map[string]string{envAgentAttestation: "client_id,dna"}, wantErr: envAgentAttestation},
+		{name: "agent attestation none combined", env: map[string]string{envAgentAttestation: "none,client_id"}, wantErr: envAgentAttestation},
 		{name: "trace key ID empty", env: map[string]string{envTraceKeyID: ""}, wantErr: envTraceKeyID},
 		{name: "JWT key wrong base64", env: map[string]string{envJWTPrivateKey: "!!!"}, wantErr: envJWTPrivateKey},
 		{name: "JWT key wrong length", env: map[string]string{envJWTPrivateKey: base64.RawURLEncoding.EncodeToString([]byte("short"))}, wantErr: envJWTPrivateKey},

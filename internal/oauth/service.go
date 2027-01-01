@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/attestation"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 )
@@ -45,6 +46,11 @@ type ServiceConfig struct {
 	RequireMTLS bool
 	// RequireDPoPNonce makes DPoP proofs include a server-issued nonce.
 	RequireDPoPNonce bool
+	// AgentRegistryRequired rejects agents that are not active and attested in
+	// the agent registry.
+	AgentRegistryRequired bool
+	// AgentAttestation lists required evidence kinds; nil means client_id.
+	AgentAttestation []string
 }
 
 // DPoPNonceError tells a client to retry with the server nonce in the
@@ -165,6 +171,9 @@ func NewService(cfg ServiceConfig, deps ServiceDependencies) (*Service, error) {
 	}
 	if deps.Auditor == nil {
 		return nil, errors.New("oauth: auditor is required")
+	}
+	if cfg.AgentRegistryRequired && cfg.AgentAttestation == nil {
+		cfg.AgentAttestation = []string{attestation.EvidenceClientID}
 	}
 	logger := deps.Logger
 	if logger == nil {
@@ -488,6 +497,12 @@ func (s *Service) validateAuthorization(ctx context.Context, req AuthorizeReques
 	if err != nil {
 		return validatedAuthorization{}, err
 	}
+	if s.cfg.AgentRegistryRequired {
+		grantedScopes, err = s.preflightAgentRegistry(ctx, client.AgentID, client.ID, grantedScopes, s.now().UTC())
+		if err != nil {
+			return validatedAuthorization{}, err
+		}
+	}
 
 	redirectURL, err := url.Parse(req.RedirectURI)
 	if err != nil || !redirectURL.IsAbs() || redirectURL.Fragment != "" {
@@ -706,6 +721,9 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, req TokenReques
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	if err := s.checkAgentRegistry(ctx, code.AgentID, code.ClientID, req.Client.Certificate, binding, code.Scopes, now); err != nil {
+		return TokenResponse{}, err
+	}
 
 	familyID, err := store.NewID()
 	if err != nil {
@@ -811,6 +829,9 @@ func (s *Service) refresh(ctx context.Context, req TokenRequest) (TokenResponse,
 	binding, err := s.resolveTokenBinding(ctx, existing.ClientID, existing.Audience, req.dpop, req.Client.Certificate, "",
 		TokenBinding{DPoPJKT: existing.DPoPJKT, CertThumbprint: existing.CertThumbprint})
 	if err != nil {
+		return TokenResponse{}, err
+	}
+	if err := s.checkAgentRegistry(ctx, existing.AgentID, existing.ClientID, req.Client.Certificate, binding, grantedScopes, now); err != nil {
 		return TokenResponse{}, err
 	}
 

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/attestation"
 )
 
 const (
@@ -24,6 +26,8 @@ const (
 	envRequireDPoP          = "GATEWAY_REQUIRE_DPOP"
 	envRequireMTLS          = "GATEWAY_REQUIRE_MTLS"
 	envRequireDPoPNonce     = "GATEWAY_DPOP_REQUIRE_NONCE"
+	envAgentRegistry        = "GATEWAY_AGENT_REGISTRY_REQUIRED"
+	envAgentAttestation     = "GATEWAY_AGENT_ATTESTATION"
 	envShutdownTimeout      = "GATEWAY_SHUTDOWN_TIMEOUT"
 	envHTTPReadHeader       = "GATEWAY_HTTP_READ_HEADER_TIMEOUT"
 	envHTTPReadTimeout      = "GATEWAY_HTTP_READ_TIMEOUT"
@@ -100,6 +104,11 @@ type Config struct {
 	RequireMTLS bool
 	// RequireDPoPNonce requires DPoP proofs to carry a server-issued nonce.
 	RequireDPoPNonce bool
+	// AgentRegistryRequired rejects agents that are not active, reviewed and
+	// attested in the agent registry.
+	AgentRegistryRequired bool
+	// AgentAttestation lists the evidence kinds required for each request.
+	AgentAttestation []string
 
 	MetricsAddr     string
 	OTELEndpoint    string
@@ -173,18 +182,19 @@ func Defaults() Config {
 			WriteTimeout:      defaultWriteBudget,
 			IdleTimeout:       defaultIdleBudget,
 		},
-		MetricsAddr:     defaultMetricsAddr,
-		OTELServiceName: defaultOTELServiceName,
-		PolicyPath:      defaultPolicyPath,
-		OAuthIssuer:     defaultOAuthIssuer,
-		Audience:        defaultAudience,
-		OIDC:            OIDCConfig{Scopes: defaultOIDCScopes, GroupsClaim: defaultOIDCGroupsClaim},
-		TraceKeyID:      defaultTraceKeyID,
-		UpstreamTimeout: defaultUpstreamTimeout,
-		MaxRequestBytes: defaultMaxRequestBytes,
-		AuthCodeTTL:     defaultAuthCodeTTL,
-		AccessTokenTTL:  defaultAccessTokenTTL,
-		RefreshTokenTTL: defaultRefreshTokenTTL,
+		MetricsAddr:      defaultMetricsAddr,
+		OTELServiceName:  defaultOTELServiceName,
+		PolicyPath:       defaultPolicyPath,
+		OAuthIssuer:      defaultOAuthIssuer,
+		Audience:         defaultAudience,
+		OIDC:             OIDCConfig{Scopes: defaultOIDCScopes, GroupsClaim: defaultOIDCGroupsClaim},
+		TraceKeyID:       defaultTraceKeyID,
+		UpstreamTimeout:  defaultUpstreamTimeout,
+		MaxRequestBytes:  defaultMaxRequestBytes,
+		AuthCodeTTL:      defaultAuthCodeTTL,
+		AccessTokenTTL:   defaultAccessTokenTTL,
+		RefreshTokenTTL:  defaultRefreshTokenTTL,
+		AgentAttestation: []string{attestation.EvidenceClientID},
 	}
 }
 
@@ -262,6 +272,15 @@ func load(lookup lookupFunc) (Config, error) {
 	cfg.RequireDPoP = boolFromLookup(lookup, envRequireDPoP, &errs)
 	cfg.RequireMTLS = boolFromLookup(lookup, envRequireMTLS, &errs)
 	cfg.RequireDPoPNonce = boolFromLookup(lookup, envRequireDPoPNonce, &errs)
+	cfg.AgentRegistryRequired = boolFromLookup(lookup, envAgentRegistry, &errs)
+	if raw, ok := lookup(envAgentAttestation); ok {
+		requirements, err := attestation.ParseRequirements(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", envAgentAttestation, err))
+		} else {
+			cfg.AgentAttestation = requirements
+		}
+	}
 	cfg.MaxRequestBytes = int64FromLookup(lookup, envMaxRequestBytes, cfg.MaxRequestBytes, &errs)
 
 	if err := cfg.Validate(); err != nil {

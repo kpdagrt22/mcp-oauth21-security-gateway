@@ -46,6 +46,8 @@ For mapping each control to audit evidence, tests, commands and known gaps for S
 | `GATEWAY_REQUIRE_DPOP` | `false` | Require DPoP-bound access tokens for every client and MCP server |
 | `GATEWAY_REQUIRE_MTLS` | `false` | Require certificate-bound access tokens (a verified TLS client certificate at token issuance and on each `/mcp` request) |
 | `GATEWAY_DPOP_REQUIRE_NONCE` | `false` | Require a server-issued `DPoP-Nonce` in every DPoP proof; clients retry after reading the `DPoP-Nonce` header |
+| `GATEWAY_AGENT_REGISTRY_REQUIRED` | `false` | Reject unregistered, suspended, retired, review-expired or unattested agents before policy evaluation and at token issuance. See [Agent registry](agent-registry.md) |
+| `GATEWAY_AGENT_ATTESTATION` | `client_id` | Comma-separated required evidence when the registry is enforced: `client_id`, `workload_identity`, `dpop_key`, or `none` |
 | `GATEWAY_ENV` | `development` | `development`, `test`, `staging`, `production` |
 | `GATEWAY_SHUTDOWN_TIMEOUT` | `10s` | How long running calls may take to finish when the gateway stops. The three timeout values must satisfy `GATEWAY_UPSTREAM_TIMEOUT` ≤ `GATEWAY_SHUTDOWN_TIMEOUT - 5s` < `terminationGracePeriodSeconds - 5s`: the 5s `preStop` sleep comes out of the Kubernetes grace period, so with the default `30s` grace period the chart leaves at most `25s` for shutdown |
 | `GATEWAY_HTTP_READ_HEADER_TIMEOUT` | `5s` | Maximum time to read request headers |
@@ -83,6 +85,19 @@ For mapping each control to audit evidence, tests, commands and known gaps for S
 | `GATEWAY_REFRESH_TOKEN_TTL` | `720h` (30 days) | Refresh token lifetime |
 
 All durations use Go duration syntax; key material must decode to exactly 32 bytes. Invalid configuration fails startup. Development/test may generate ephemeral signing/KEK material with warnings; staging/production reject missing or default-only values.
+
+### Agent registry
+
+`mcp-gateway agents` lists, registers and updates agents in the agent registry, with audited approvals. For example:
+
+```sh
+mcp-gateway agents -register -agent support-triage -owner support-platform \
+  -version 1.2.3 -image-digest sha256:<64 hex> \
+  -client support-triage-client -workload-identity spiffe://cluster.example/ns/mcp/sa/support-triage \
+  -approved-by "alice@example.com" -reason "initial registration"
+```
+
+`-update` changes only the flags you pass (for example `-status suspended` or a new `-version`/`-image-digest`); every change writes an audit event. Set `GATEWAY_AGENT_REGISTRY_REQUIRED=true` and `GATEWAY_AGENT_ATTESTATION` to enforce registration and workload attestation. See [Agent registry and workload attestation](agent-registry.md) for the full model, evidence modes, rotation and limitations.
 
 ### Validate a policy file
 

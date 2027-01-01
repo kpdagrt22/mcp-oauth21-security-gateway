@@ -14,6 +14,7 @@ import (
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/oauth"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/observability"
 	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/problem"
+	"github.com/kpdagrt22/mcp-oauth21-security-gateway/internal/store"
 )
 
 // SessionChecker verifies that the refresh-token family bound to an access
@@ -32,6 +33,9 @@ type DPoPReplayStore interface {
 type Principal struct {
 	Agent  Agent
 	Claims oauth.Claims
+	// Registration and Attestation are set when the agent registry is enforced.
+	Registration *store.AgentRegistration
+	Attestation  []string
 }
 
 type principalContextKey struct{}
@@ -43,18 +47,22 @@ var (
 
 // Authenticator verifies Bearer JWTs and binds them to active policy agents.
 type Authenticator struct {
-	policy           *Policy
-	verifier         oauth.AccessTokenVerifier
-	sessions         SessionChecker
-	replay           DPoPReplayStore
-	audience         string
-	challenge        string
-	dpopChallenge    string
-	requireDPoP      bool
-	requireMTLS      bool
-	requireDPoPNonce bool
-	telemetry        *observability.Telemetry
-	now              func() time.Time
+	policy            *Policy
+	verifier          oauth.AccessTokenVerifier
+	sessions          SessionChecker
+	replay            DPoPReplayStore
+	audience          string
+	challenge         string
+	dpopChallenge     string
+	requireDPoP       bool
+	requireMTLS       bool
+	requireDPoPNonce  bool
+	agentRegistry     AgentRegistry
+	registryRequired  bool
+	agentRequirements []string
+	agentAuditor      AgentAuditor
+	telemetry         *observability.Telemetry
+	now               func() time.Time
 }
 
 // WithRequiredNonce requires DPoP proofs to carry a server-issued nonce.
@@ -205,6 +213,16 @@ func (a *Authenticator) authenticate(r *http.Request) (Principal, error) {
 			return Principal{}, errors.New("policy: token contains scope outside agent policy")
 		}
 	}
+	var registration *store.AgentRegistration
+	var verified []string
+	if a.registryRequired {
+		registered, attestationResult, err := a.checkAgentRegistry(r.Context(), r, claims, now)
+		if err != nil {
+			return Principal{}, err
+		}
+		registration = &registered
+		verified = attestationResult
+	}
 	active, err := a.sessions.IsTokenFamilyActive(r.Context(), claims.SessionID, now)
 	if err != nil {
 		return Principal{}, fmt.Errorf("%w: %v", errAuthBackend, err)
@@ -212,7 +230,7 @@ func (a *Authenticator) authenticate(r *http.Request) (Principal, error) {
 	if !active {
 		return Principal{}, errors.New("policy: token family is revoked")
 	}
-	return Principal{Agent: agent, Claims: claims}, nil
+	return Principal{Agent: agent, Claims: claims, Registration: registration, Attestation: verified}, nil
 }
 
 // PrincipalFromContext extracts the authenticated principal.

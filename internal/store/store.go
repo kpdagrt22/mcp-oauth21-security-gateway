@@ -84,6 +84,7 @@ type AuditStore interface {
 type Store interface {
 	OAuthStore
 	AuditStore
+	AgentRegistryStore
 	Ping(ctx context.Context) error
 	Close()
 }
