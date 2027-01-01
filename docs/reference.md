@@ -86,6 +86,8 @@ For mapping each control to audit evidence, tests, commands and known gaps for S
 
 All durations use Go duration syntax; key material must decode to exactly 32 bytes. Invalid configuration fails startup. Development/test may generate ephemeral signing/KEK material with warnings; staging/production reject missing or default-only values.
 
+When a dependency fails at runtime (PostgreSQL, KMS, identity provider, upstream MCP server, telemetry), the gateway follows the documented [fail-open and fail-closed behavior](failure-modes.md), including exact HTTP/OAuth errors, cached-key limits and operator actions.
+
 ### Agent registry
 
 `mcp-gateway agents` lists, registers and updates agents in the agent registry, with audited approvals. For example:
